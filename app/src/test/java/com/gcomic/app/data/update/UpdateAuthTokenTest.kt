@@ -11,7 +11,7 @@ class UpdateAuthTokenTest {
 
     @Test
     fun decodesBase64InjectedValue() {
-        val plain = "ghp_exampleToken1234567890"
+        val plain = "exampleToken1234567890"
         val encoded = java.util.Base64.getEncoder().encodeToString(plain.toByteArray(Charsets.UTF_8))
         assertEquals(plain, decodeToken(encoded))
     }
@@ -24,14 +24,14 @@ class UpdateAuthTokenTest {
 
     @Test
     fun plainTextFallsBackInsteadOfBreaking() {
-        // ghp_ 里的下划线不在标准 Base64 字母表内，解码必然失败，应回退为原值
-        val plain = "ghp_plainTextToken"
+        // 示例串里的下划线不在标准 Base64 字母表内，解码必然失败，应回退为原值
+        val plain = "plainText_Token"
         assertEquals(plain, decodeToken(plain))
     }
 
     @Test
     fun surroundingWhitespaceIsIgnored() {
-        val plain = "ghp_exampleToken1234567890"
+        val plain = "exampleToken1234567890"
         val encoded = java.util.Base64.getEncoder().encodeToString(plain.toByteArray(Charsets.UTF_8))
         assertEquals(plain, decodeToken("  $encoded  "))
     }
