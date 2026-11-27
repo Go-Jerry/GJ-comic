@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -160,6 +163,10 @@ fun ProfileScreen(
         }
     }
 
+    // v2.5.17：底导为透明浮层（条高 56dp + 距底 30dp + 系统导航栏占位），
+    // 页尾固定版本号与内容留白都需叠加该占位，避免有手势条/虚拟导航栏的设备上再次被压住
+    val navBarBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
     Box(modifier = Modifier.fillMaxSize().background(Rdw.Bg)) {
     Column(
         modifier = Modifier
@@ -299,7 +306,8 @@ fun ProfileScreen(
             }
             Spacer(Modifier.height(26.dp))
             // 底导为透明浮层，页尾留白保证最后一行不被遮挡
-            Spacer(Modifier.height(100.dp))
+            // v2.5.17：底导顶部 30dp + 56dp = 86dp，再叠加底部固定版本号占位（约 16dp）与 18dp 余量
+            Spacer(Modifier.height(120.dp + navBarBottomInset))
         }
 
         val backup = pendingBackup
@@ -327,11 +335,13 @@ fun ProfileScreen(
         }
     }
     // 页尾版本号：稿件为页面最底部灰色小字（无解释文案），色 #9A9A9A、11sp、水平居中，固定不随滚动
+    // v2.5.17：底导顶部位于 30dp + 56dp = 86dp（未计系统导航栏），版本号底边由原来的 92dp 上移到 106dp，
+    // 与底导之间留出约 20dp 呼吸间距，避免贴死或被透明浮层压住
     Text(
         text = "v${AppInfo.version(context)}",
         modifier = Modifier
             .align(Alignment.BottomCenter)
-            .padding(bottom = 92.dp),
+            .padding(bottom = 106.dp + navBarBottomInset),
         fontSize = 11.sp,
         color = Color(0xFF9A9A9A),
         textAlign = TextAlign.Center

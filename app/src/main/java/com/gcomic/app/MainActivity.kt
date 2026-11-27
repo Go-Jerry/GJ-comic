@@ -227,12 +227,12 @@ private fun localDetailRoute(comicId: String, split: String = "", shelfTab: Int 
 
 /**
  * 底导收起时纯下滑的距离（不做任何缩放）。
- * 导航条高 62dp、距屏幕底 30dp，合计 92dp；条内每项为「20dp 图标 + 12dp 间隙 + 16dp 文字行高（14sp）」，
- * 居中排布后图标位于条内 7~27dp、文字位于 39~55dp（图标加大后上下留白仍各 7dp，间距与上一版一致）。
- * 下沉 62dp 后条内 0~30dp 仍在屏内：图标整行完整可见（下方还留 3dp），文字已落到屏幕外（并在收起时淡出）。
+ * 导航条高 56dp、距屏幕底 30dp，合计 86dp；条内每项为「20dp 图标 + 6dp 间隙 + 16dp 文字行高（14sp）」，
+ * 内容合计 42dp，居中排布后上下留白各 7dp：图标位于条内 7~27dp、文字位于 33~49dp。
+ * 下沉 56dp 后条内 0~30dp 仍在屏内：图标整行完整可见（下方还留 3dp），文字已落到屏幕外（并在收起时淡出）。
  * 系统导航栏占位（navBarBottomInset）另外叠加，否则有手势条/导航栏的设备图标会重新被遮住。
  */
-private val NAV_BAR_COLLAPSE_SHIFT = 62.dp
+private val NAV_BAR_COLLAPSE_SHIFT = 56.dp
 
 /** 从当）
  * Context 向上找到宿主 Activity（用于在启动页再按返回时逢）出软件）
@@ -409,10 +409,9 @@ if (ReaderSettingsStore.autoCleanCache) {
         }
     }
 
-    // 底部导航栏高度压缩：容器高度由原）
-    // 80dp 收到 54dp（约 2/3），仅调高度不改图标与文字样式；
-    // 系统导航栏的底部占位单独叠加在压缩后的高度之外，避免压缩后与系统栏重叠。）
-    // 
+    // 底部导航栏高度压缩：容器高度在上一版基础上由 62dp 再收窄到 56dp，
+    // 图标与文字间距同时由 12dp 减半到 6dp（图标 20dp、文字行高 16sp 不变，上下留白各 7dp，文字不会被裁）；
+    // 系统导航栏的底部占位单独叠加在压缩后的高度之外，避免压缩后与系统栏重叠。
         val navBarBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     // 底导随滚动收放：内容还能继续滚动时才收起；收起后不整条消失，
@@ -875,8 +874,8 @@ var splitTarget by remember(entry) {
                             .weight(1f)
                             .fillMaxHeight()
                             .background(Color.White)
-                            // 底部给悬浮导航胶囊留出空间
-                            .padding(bottom = 100.dp + navBarBottomInset)
+                            // 底部给悬浮导航胶囊留出空间（条高 56dp + 距底 30dp + 8dp 余量）
+                            .padding(bottom = 94.dp + navBarBottomInset)
                     ) {
                         val closePane: () -> Unit = { splitOverlayTarget = null }
                         when (overlayTarget) {
@@ -943,7 +942,7 @@ var splitTarget by remember(entry) {
                             )
                             .offset(y = navBarCollapseShift.value)
                             // 收起时只做位移、不做淡出与缩放：屏幕底端留一条白条，整行图标留在屏幕内
-                            .height(62.dp)
+                            .height(56.dp)
                             .shadow(8.dp, RoundedCornerShape(20.dp), clip = false)
                             .clip(RoundedCornerShape(20.dp))
                             .background(Color.White)
@@ -953,7 +952,7 @@ var splitTarget by remember(entry) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(62.dp),
+                                .height(56.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             tabs.forEach { tab ->
@@ -990,7 +989,8 @@ var splitTarget by remember(entry) {
                                         tint = if (isSelected) Rdw.Green else Rdw.Gray,
                                         modifier = Modifier.size(20.dp)
                                     )
-                                    Spacer(Modifier.height(12.dp))
+                                    // 图标与文字间距：12dp 收窄到 6dp（约减半）
+                                    Spacer(Modifier.height(6.dp))
                                     // 收起时文字淡出：条内只留一行图标完整露在屏幕内
                                     Text(
                                         text = tab.label,
