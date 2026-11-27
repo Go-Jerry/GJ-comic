@@ -108,7 +108,6 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
@@ -668,69 +667,61 @@ fun ReaderStage(
                         return@awaitEachGesture
                     }
 
-                    // ② 双页模式先判定捏合：双指可能分别落在左右两页，只有容器层能同时看到两指
-                    var tappedEvent = currentEvent
+                    // ② 单指手势分流：双页模式先判定捏合（双指可能分别落在左右两页，
+                    // 只有容器层能同时看到两指）；单页模式只看单指长按。
+                    // 两条路径共用同一段事件循环，保证都能拿到真实的抬手事件——
+                    // 单页（折叠屏合起后的副屏、窄窗口）此前走 awaitLongPressOrCancellation，
+                    // 抬手事件不会被回传，普通点击因此整段被丢弃，表现为副屏点击翻页无响应。
                     var longPressAnchor: Offset? = null
-                    if (pinchEnabledState.value) {
-                        val deadline = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
-                        var outcome = 0 // 1 = 捏合，2 = 长按，3 = 抬手 / 滑走
-                        var event = currentEvent
-                        while (outcome == 0) {
-                            val pressed = event.changes.count { it.pressed }
-                            val downChange = event.changes.firstOrNull { it.id == down.id }
-                            when {
-                                pressed >= 2 -> outcome = 1
-                                downChange == null || !downChange.pressed -> outcome = 3
-                                (downChange.position - down.position).getDistance() >
-                                    viewConfiguration.touchSlop -> outcome = 3
-                                downChange.uptimeMillis >= deadline -> outcome = 2
-                                else -> {
-                                    // 静止单指：要么等到长按超时，要么等来新事件（第二指 / 抬手）
-                                    val remain = (deadline - downChange.uptimeMillis).coerceAtLeast(1L)
-                                    val next = withTimeoutOrNull(remain) { awaitPointerEvent() }
-                                    if (next == null) outcome = 2 else event = next
-                                }
+                    val deadline = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
+                    var outcome = 0 // 1 = 捏合，2 = 长按，3 = 抬手 / 滑走
+                    var event = currentEvent
+                    while (outcome == 0) {
+                        val pressed = event.changes.count { it.pressed }
+                        val downChange = event.changes.firstOrNull { it.id == down.id }
+                        when {
+                            pinchEnabledState.value && pressed >= 2 -> outcome = 1
+                            downChange == null || !downChange.pressed -> outcome = 3
+                            (downChange.position - down.position).getDistance() >
+                                viewConfiguration.touchSlop -> outcome = 3
+                            downChange.uptimeMillis >= deadline -> outcome = 2
+                            else -> {
+                                // 静止单指：要么等到长按超时，要么等来新事件（第二指 / 抬手）
+                                val remain = (deadline - downChange.uptimeMillis).coerceAtLeast(1L)
+                                val next = withTimeoutOrNull(remain) { awaitPointerEvent() }
+                                if (next == null) outcome = 2 else event = next
                             }
                         }
-                        tappedEvent = event
-                        when (outcome) {
-                            1 -> {
-                                // 捏合：两页作为整体一起缩放，手指全部抬起后结束（倍率保留）
-                                applyPinchZoom(event)
-                                while (true) {
-                                    val pinchEvent = awaitPointerEvent()
-                                    val pressed = pinchEvent.changes.count { it.pressed }
-                                    if (pressed == 0) break
-                                    if (pressed >= 2) {
-                                        applyPinchZoom(pinchEvent)
-                                    } else {
-                                        // 松开一指后剩余单指可直接平移
-                                        val pan = pinchEvent.calculatePan()
-                                        if (pan != Offset.Zero) {
-                                            readerZoomOffset = clampReaderZoomOffset(
-                                                readerZoomOffset + pan,
-                                                readerZoom,
-                                                canvas.width,
-                                                canvas.height
-                                            )
-                                            pinchEvent.changes.forEach {
-                                                if (it.positionChanged()) it.consume()
-                                            }
-                                        }
+                    }
+                    val tappedUp = event.changes.firstOrNull { it.id == down.id }?.position
+                    if (outcome == 1) {
+                        // 捏合：两页作为整体一起缩放，手指全部抬起后结束（倍率保留）
+                        applyPinchZoom(event)
+                        while (true) {
+                            val pinchEvent = awaitPointerEvent()
+                            val pressed = pinchEvent.changes.count { it.pressed }
+                            if (pressed == 0) break
+                            if (pressed >= 2) {
+                                applyPinchZoom(pinchEvent)
+                            } else {
+                                // 松开一指后剩余单指可直接平移
+                                val pan = pinchEvent.calculatePan()
+                                if (pan != Offset.Zero) {
+                                    readerZoomOffset = clampReaderZoomOffset(
+                                        readerZoomOffset + pan,
+                                        readerZoom,
+                                        canvas.width,
+                                        canvas.height
+                                    )
+                                    pinchEvent.changes.forEach {
+                                        if (it.positionChanged()) it.consume()
                                     }
                                 }
-                                return@awaitEachGesture
                             }
-
-                            2 -> longPressAnchor = event.changes
-                                .firstOrNull { it.id == down.id }?.position ?: down.position
-
-                            else -> Unit
                         }
-                    } else {
-                        val longPress = awaitLongPressOrCancellation(down.id)
-                        if (longPress != null) longPressAnchor = longPress.position
+                        return@awaitEachGesture
                     }
+                    if (outcome == 2) longPressAnchor = tappedUp ?: down.position
 
                     // ③ 长按放大：以按下点为锚缩放，按住期间上下左右皆可平移，松手立刻还原
                     val anchor = longPressAnchor
@@ -770,18 +761,23 @@ fun ReaderStage(
                         return@awaitEachGesture
                     }
 
-                    // ④ 普通点击：位移未超过阈值才响应
-                    val up = tappedEvent.changes.firstOrNull { it.id == down.id }
-                        ?: return@awaitEachGesture
-                    if (!up.changedToUpIgnoreConsumed()) return@awaitEachGesture
-                    val tap = up.position
+                    // ④ 普通点击：抬手且位移未超过阈值才响应
+                    if (outcome != 3) return@awaitEachGesture
+                    val tap = tappedUp ?: return@awaitEachGesture
                     if ((tap - down.position).getDistance() > viewConfiguration.touchSlop) {
                         return@awaitEachGesture
+                    }
+                    // 判定画布取手势结束时的实际可用尺寸：折叠 / 展开、窗口缩放、Activity 重建后
+                    // 都会重新读取，pointerInput 的 key 不含尺寸，沿用开场快照会落到旧宽度分区
+                    val tapCanvas = if (size.width > 0 && size.height > 0) {
+                        Size(size.width.toFloat(), size.height.toFloat())
+                    } else {
+                        canvas
                     }
                     if (customLayoutState.value) {
                         // 自定义布局：按用户定义的区域执行；「上一页 / 下一页」区域的含义随
                         // 设置里的「点击翻页」方向一起翻转（左侧下一页 / 右侧下一页）
-                        val hits = ReaderLayout.hitAll(layoutNodesState.value, tap, canvas)
+                        val hits = ReaderLayout.hitAll(layoutNodesState.value, tap, tapCanvas)
                         val area = hits.firstOrNull { it.isArea }
                         val leftIsNext = tapSideState.value == TapTurnSide.LEFT_NEXT
                         when (area) {
@@ -791,10 +787,11 @@ fun ReaderStage(
                             else -> Unit
                         }
                     } else {
-                        val third = canvas.width / 3f
+                        // 三分区按实际可用宽度等比划分（左区上一页 / 中区呼出控制栏 / 右区下一页）
+                        val third = tapCanvas.width / 3f
                         val forward = when {
                             tap.x < third -> tapSideState.value == TapTurnSide.LEFT_NEXT
-                            tap.x > canvas.width - third -> tapSideState.value == TapTurnSide.RIGHT_NEXT
+                            tap.x > tapCanvas.width - third -> tapSideState.value == TapTurnSide.RIGHT_NEXT
                             else -> null
                         }
                         if (forward == null) {
