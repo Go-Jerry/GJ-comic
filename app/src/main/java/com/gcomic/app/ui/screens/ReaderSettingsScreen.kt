@@ -256,13 +256,6 @@ fun ReaderSettingsContent(
                     )
                 }
             }
-            Text(
-                text = "开启自定义布局后，编辑器里的「上一页 / 下一页」点击区域会按这里的方向自动对应。",
-                fontSize = 11.sp,
-                color = Rdw.Gray,
-                lineHeight = 16.sp,
-                modifier = Modifier.padding(top = 8.dp)
-            )
         }
 
         // 双页模式：自动识别展开状态并双页展示，也可手动强制开关
@@ -292,8 +285,6 @@ fun ReaderSettingsContent(
                     onClick = { ReaderSettingsStore.setChapterOrderDescending(context, true) }
                 )
             }
-            Text(text = "详情页章节列表进入时的默认排列：正序为第 1 话在前，倒序为最新话在前；进入后仍可在列表头临时切换。",
-                fontSize = 11.sp, color = Rdw.Gray, lineHeight = 16.sp, modifier = Modifier.padding(top = 8.dp))
         }
 
         // 封面每行展示数量：单屏 / 双页 / 双页分屏三种形态各配一套，封面随数量自动缩放

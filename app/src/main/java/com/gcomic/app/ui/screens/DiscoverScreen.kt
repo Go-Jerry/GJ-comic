@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import com.gcomic.app.data.BlockedWords
 import com.gcomic.app.data.SearchRequest
 import com.gcomic.app.data.SearchSession
+import com.gcomic.app.data.online.PageSourcePref
 import com.gcomic.app.data.online.ComicSource
 import com.gcomic.app.data.online.OnlineComic
 import com.gcomic.app.data.online.RepoStore
@@ -143,11 +144,23 @@ fun DiscoverScreen(
         return
     }
 
-    // 上次搜索的图源 / 关键词 / 结果从内存会话恢复，返回搜索页时保持原样
+    // 先同步「推荐 / 分类 / 搜索」三页共用的图源选择（只读偏好、不写状态，可在组合期安全调用）
+    remember(context) { PageSourcePref.initial(context) }
+    // 上次搜索的图源 / 关键词 / 结果从内存会话恢复；没有会话时回落到三页共用的选择，
+    // 保证搜索页默认选中的源和「推荐 / 分类」以及「我的 → 图源」一致
     var sourceIndex by remember {
-        mutableIntStateOf(sources.indexOfFirst { it.id == SearchSession.sourceId }.coerceAtLeast(0))
+        val restored = sources.indexOfFirst { it.id == SearchSession.sourceId }
+        val shared = sources.indexOfFirst { it.id == PageSourcePref.current }
+        mutableIntStateOf(if (restored >= 0) restored else shared.coerceAtLeast(0))
     }
     val source = sources.getOrElse(sourceIndex) { sources.first() }
+
+    // 「图源管理」里取消勾选当前源后，把选择落到仍可用的第一个并同步给另外两页
+    LaunchedEffect(sources) {
+        if (sources.isNotEmpty() && sources.none { it.id == PageSourcePref.current }) {
+            PageSourcePref.set(context, sources.first().id)
+        }
+    }
     val latestSource by rememberUpdatedState(source)
 
     var keyword by remember { mutableStateOf(SearchSession.keyword) }
@@ -361,7 +374,9 @@ fun DiscoverScreen(
                     onPick = { pickedId ->
                         val index = sources.indexOfFirst { it.id == pickedId }
                         if (index >= 0 && index != sourceIndex) {
-                            // 切换图源：清空上一图源结果，已有关键词时按新图源自动重搜
+                            // 切换图源：同步给「推荐 / 分类」两页，清空上一图源结果，
+                            // 已有关键词时按新图源自动重搜
+                            PageSourcePref.set(context, sources[index].id)
                             sourceIndex = index
                             results = emptyList()
                             searched = false

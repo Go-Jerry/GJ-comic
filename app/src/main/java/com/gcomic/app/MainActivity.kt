@@ -12,6 +12,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.geometry.Offset
@@ -116,6 +117,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.sp
@@ -224,17 +226,13 @@ private fun localDetailRoute(comicId: String, split: String = "", shelfTab: Int 
 }
 
 /**
- * 底导收起时纯下滑的距离（不做任何缩放）：
- * 导航条高 40dp、距屏幕）
-  * 30dp；条内内容自下））上为））文）?13sp）?5.6dp) + 2dp 间隙 + 3dp 绿点」，
- * 居中排布后绿点位于条）
-  * 9.7~12.7dp、文字位于条）?14.7~30.3dp）? * 下沉 56dp 后条）?0~14dp 仍在屏内 ）?绿点整行完整可见、文字整体落到屏幕外（完全不可见），
- * 屏幕上只剩一条露出绿点的小白条。）
-  * 系统导航栏占位（navBarBottomInset）另外叠加，
- * 否则有手势条/导航栏的设备文字会重新露出来）
-  * 
-  */
-private val NAV_BAR_COLLAPSE_SHIFT = 56.dp
+ * 底导收起时纯下滑的距离（不做任何缩放）。
+ * 导航条高 40dp、距屏幕底 30dp，合计 70dp；条内每项为「16dp 图标 + 2dp 间隙 + 14dp 文字」，
+ * 居中排布后图标位于条内 4~20dp、文字位于 22~36dp。
+ * 下沉 48dp 后条内 0~22dp 仍在屏内：图标整行完整可见，文字已落到屏幕外（并在收起时淡出）。
+ * 系统导航栏占位（navBarBottomInset）另外叠加，否则有手势条/导航栏的设备图标会重新被遮住。
+ */
+private val NAV_BAR_COLLAPSE_SHIFT = 48.dp
 
 /** 从当）
  * Context 向上找到宿主 Activity（用于在启动页再按返回时逢）出软件）
@@ -418,7 +416,7 @@ if (ReaderSettingsStore.autoCleanCache) {
         val navBarBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     // 底导随滚动收放：内容还能继续滚动时才收起；收起后不整条消失，
-    // 屏幕底端留一条能露出绿点的小白条（整体只下沉 NAV_BAR_COLLAPSE_SHIFT）
+    // 收起后屏幕底端留一条能露出整行导航图标的小白条（整体只下沉 NAV_BAR_COLLAPSE_SHIFT）
     var navBarCollapsed by remember { mutableStateOf(false) }
 
     // 切换 Tab（路由进入任丢）
@@ -434,7 +432,7 @@ if (ReaderSettingsStore.autoCleanCache) {
     }
 
     // 收起目标位移 = 标定）
-    // + 系统导航栏占位：保证只有绿点那一排留在屏幕内
+    // + 系统导航栏占位：保证只有图标那一排留在屏幕内
     val navBarCollapseTarget = NAV_BAR_COLLAPSE_SHIFT + navBarBottomInset
     val navBarCollapseShift = animateDpAsState(
         targetValue = if (navBarCollapsed) navBarCollapseTarget else 0.dp,
@@ -944,19 +942,14 @@ var splitTarget by remember(entry) {
                                 bottom = 30.dp + navBarBottomInset
                             )
                             .offset(y = navBarCollapseShift.value)
-                            .graphicsLayer {
-                                // 收起时不再淡出。）
-                                // 也不再缩小：屏幕底端要留一条能看见绿点的白）?
-alpha = 1f
-                            }
+                            // 收起时只做位移、不做淡出与缩放：屏幕底端留一条白条，整行图标留在屏幕内
                             .height(40.dp)
                             .shadow(8.dp, RoundedCornerShape(20.dp), clip = false)
                             .clip(RoundedCornerShape(20.dp))
                             .background(Color.White)
                             .border(1.dp, Rdw.Line, RoundedCornerShape(20.dp))
                     ) {
-                        // 稿件：导航项只有文字，无图标；。）
-                        // 中项绿字加粗，绿点移到文字上方
+                        // 导航项为「图标 + 文字」上下排布；选中项绿色、未选中灰色，图标在文字上方
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -968,6 +961,12 @@ alpha = 1f
                                 // Tab（左栏正是该 Tab 的列表）
                                 val isSelected = currentRouteBase == tab.route ||
                                     splitTabOrigin == tab.route
+                                // 收起时文字淡出，避免小条上残留半截文字
+                                val navBarLabelAlpha by animateFloatAsState(
+                                    targetValue = if (navBarCollapsed) 0f else 1f,
+                                    animationSpec = tween(220),
+                                    label = "navBarLabelAlpha"
+                                )
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
@@ -984,20 +983,22 @@ alpha = 1f
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(3.dp)
-                                            .background(
-                                                color = if (isSelected) Rdw.Green else Color.Transparent,
-                                                shape = CircleShape
-                                            )
+                                    // 标记改用该导航项自身的图标（原 3dp 绿点）：选中绿色、未选中灰色
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = tab.label,
+                                        tint = if (isSelected) Rdw.Green else Rdw.Gray,
+                                        modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(Modifier.height(2.dp))
+                                    // 收起时文字淡出：条内只留一行图标完整露在屏幕内
                                     Text(
                                         text = tab.label,
-                                        fontSize = 13.sp,
+                                        fontSize = 12.sp,
+                                        lineHeight = 14.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isSelected) Rdw.Green else Rdw.Gray
+                                        color = if (isSelected) Rdw.Green else Rdw.Gray,
+                                        modifier = Modifier.alpha(navBarLabelAlpha)
                                     )
                                 }
                             }

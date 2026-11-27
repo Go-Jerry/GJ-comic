@@ -598,30 +598,40 @@ private fun AboutDialog(context: Context, onDismiss: () -> Unit) {
                 AboutRow("在线图源", sources)
                 AboutRow("数据存储", "全部数据保存在本机，不收集、不上传个人信息")
                 Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "作者邮箱",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = AUTHOR_EMAIL,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable {
-                        runCatching {
-                            context.startActivity(
-                                android.content.Intent(
-                                    android.content.Intent.ACTION_SENDTO,
-                                    android.net.Uri.parse("mailto:$AUTHOR_EMAIL")
-                                )
-                            )
-                        }.onFailure {
-                            toast(context, "未找到邮件应用，作者邮箱：$AUTHOR_EMAIL")
-                        }
-                    }
-                )
+                // 作者邮箱：标签与地址同一行（左侧标签对齐上面的 AboutRow 标签列）
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "作者邮箱",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(72.dp)
+                    )
+                    Text(
+                        text = AUTHOR_EMAIL,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.content.Intent.ACTION_SENDTO,
+                                            android.net.Uri.parse("mailto:$AUTHOR_EMAIL")
+                                        )
+                                    )
+                                }.onFailure {
+                                    toast(context, "未找到邮件应用，作者邮箱：$AUTHOR_EMAIL")
+                                }
+                            }
+                    )
+                }
             }
         },
         confirmButton = {

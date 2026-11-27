@@ -4,17 +4,17 @@ import android.content.Context
 import androidx.compose.runtime.mutableStateOf
 
 /**
- * 「推荐 / 分类」两页的图源选择（跨启动记忆）。
+ * 「推荐 / 分类 / 搜索」三页共用的图源选择（跨启动记忆）。
  *
- * 两页的选择各存一份：推荐页按站点推荐分区展示，分类页按分类页版式展示，
- * 两页能用的源不一定相同（例如哔哩哔哩分类页只给首屏 15 部、哔咔两边版式不同），
- * 因此分开记忆，各自回落各自的默认源，避免在一页切源后另一页变空白。
+ * 三页的可选范围统一取「我的 → 图源」里已启用的源（[SourceStore.enabled]，顺序即管理页排序），
+ * 默认选中项统一回落到该列表第一个，并且三页共用同一份选择：任一处切源，另外两处同步跟随，
+ * 不再出现「某处已启用、另一处看不到或未选中」的情况。
  *
  * 2026-11-11：腾讯动漫、哔哩哔哩漫画已补齐推荐页与分类页，两页都能切到（登录入口已取消，
  * 仅匿名可用的浏览能力）。
  *
- * 这里只记录「这两页看哪个源」，不改动「我的 → 图源」里的勾选 / 移除偏好，
- * 也不影响其它页面（搜索、详情、阅读）的图源逻辑。
+ * 这里只记录「这几页看哪个源」，不改动「我的 → 图源」里的勾选 / 移除偏好，
+ * 也不影响其它页面（详情、阅读）的图源逻辑。
  */
 object PageSourcePref {
 
@@ -46,7 +46,13 @@ object PageSourcePref {
             "venera_gzhman", "venera_manhuaba"
         )
 
-    /** 推荐页可切换的图源，顺序即切换控件里的显示顺序；首个为默认图源 */
+    /**
+     * 推荐页 / 分类页 / 搜索页三处共用的当前图源。
+     *
+     * 三页的可选范围都是「我的 → 图源」里已启用的源（[SourceStore.enabled]，顺序即管理页的排序），
+     * 默认选中项统一回落到该列表的第一个；在这里切换后三页一起变，不再出现
+     * 「某页已启用、另一页看不到或未选中」的情况。
+     */
     val ids: List<String> = BASE_IDS + KOTLIN_ADDED_IDS + SCRIPT_ADDED_IDS
 
     /**
@@ -61,11 +67,8 @@ object PageSourcePref {
      */
     val categoryIds: List<String> = BASE_IDS + KOTLIN_ADDED_IDS + SCRIPT_ADDED_IDS
 
-    /** 推荐页默认图源：再漫画（与改造前这两页的行为一致） */
-    val default: String get() = ids.first()
-
-    /** 分类页默认图源：同样是再漫画，保证首次进入的行为不变 */
-    val categoryDefault: String get() = categoryIds.first()
+    /** 兜底图源：可用列表为空或历史偏好已失效时使用（正常情况一律取「图源管理」第一个已启用源） */
+    private const val FALLBACK_ID = "zaimanhua"
 
     private const val PREF = "recommend_category_source"
     private const val KEY_ID = "page_source_id"
@@ -82,48 +85,58 @@ object PageSourcePref {
     private val runtime = mutableStateOf<String?>(null)
     private val runtimeCategory = mutableStateOf<String?>(null)
 
-    /** 推荐页当前选中的图源；界面直接读该值即为最新选择 */
-    val current: String get() = runtime.value ?: stored ?: default
+    /** 当前选中的图源（推荐 / 分类 / 搜索共用）；界面直接读该值即为最新选择 */
+    val current: String get() = runtime.value ?: stored ?: FALLBACK_ID
 
-    /** 分类页当前选中的图源 */
-    val currentCategory: String get() = runtimeCategory.value ?: storedCategory ?: categoryDefault
+    /** 分类页当前选中的图源：与 [current] 是同一份选择，保证两页永远一致 */
+    val currentCategory: String get() = runtimeCategory.value ?: storedCategory ?: current
+
+    /** 「图源管理」里当前已启用的图源 id（顺序即管理页排序），三页的可选范围都以它为准 */
+    private fun availableIds(context: Context): List<String> =
+        SourceStore.enabled(context).map { it.id }
 
     /**
      * 首次进入页面时同步取出本地记住的选择（幂等：只读偏好，不写状态，可在组合期安全调用）。
-     * 本地值不是可切换项之一时按默认图源处理，避免偏好残留导致页面无源可用。
+     * 偏好已不在可用列表里（图源被取消勾选或删除）时，统一回落到「图源管理」第一个已启用源，
+     * 使三页的默认选中项保持一致。
      */
-    fun initial(context: Context): String {
-        val saved = prefs(context).getString(KEY_ID, "").orEmpty().trim()
-        val value = if (saved in ids) saved else default
+    private fun initialInternal(context: Context): String {
+        val available = availableIds(context)
+        val prefs = prefs(context)
+        val saved = prefs.getString(KEY_ID, "").orEmpty().trim()
+            .ifEmpty { prefs.getString(KEY_CATEGORY_ID, "").orEmpty().trim() }
+        val value = if (saved.isNotEmpty() && saved in available) {
+            saved
+        } else {
+            available.firstOrNull() ?: FALLBACK_ID
+        }
         stored = value
-        return value
-    }
-
-    /** 分类页版本的 [initial] */
-    fun initialCategory(context: Context): String {
-        val saved = prefs(context).getString(KEY_CATEGORY_ID, "").orEmpty().trim()
-        val value = if (saved in categoryIds) saved else categoryDefault
         storedCategory = value
         return value
     }
 
-    /** 推荐页切换图源：立即生效并落盘，下次进入沿用 */
+    /** 推荐页 / 搜索页共用：同步本地记住的选择 */
+    fun initial(context: Context): String = initialInternal(context)
+
+    /** 分类页版本的 [initial]：与推荐页共用同一份选择 */
+    fun initialCategory(context: Context): String = initialInternal(context)
+
+    /** 切换图源：立即生效（三页同步）并落盘，下次进入沿用 */
     fun set(context: Context, id: String) {
         val target = id.trim()
         if (target.isEmpty() || target == current) return
         runtime.value = target
+        runtimeCategory.value = target
         stored = target
-        prefs(context).edit().putString(KEY_ID, target).apply()
+        storedCategory = target
+        prefs(context).edit()
+            .putString(KEY_ID, target)
+            .putString(KEY_CATEGORY_ID, target)
+            .apply()
     }
 
-    /** 分类页切换图源：立即生效并落盘，下次进入沿用 */
-    fun setCategory(context: Context, id: String) {
-        val target = id.trim()
-        if (target.isEmpty() || target == currentCategory) return
-        runtimeCategory.value = target
-        storedCategory = target
-        prefs(context).edit().putString(KEY_CATEGORY_ID, target).apply()
-    }
+    /** 分类页切换图源：与推荐页是同一份选择 */
+    fun setCategory(context: Context, id: String) = set(context, id)
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE)

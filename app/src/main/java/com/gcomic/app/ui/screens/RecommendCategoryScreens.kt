@@ -111,7 +111,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
  * 「推荐」与「分类」两页：按各图源公开数据做原生 Compose 复刻，并可在页内切换图源。
  *
  * 图源切换控件固定在两页标题文字右侧（同一位置、同一个组件），可选范围与显示顺序取自
- * [PageSourcePref.ids]（只列出用户已启用的源），选择由 [PageSourcePref] 持久化且两页共用。
+ * 「图源管理」里已启用的源（[SourceStore.enabled]，推荐 / 分类 / 搜索三处一致），
+ * 选择由 [PageSourcePref] 持久化且三页共用同一份。
  * 数据通过各源自己实现的扩展点取得：[ComicSource.recommendSections]（推荐分区）、
  * [ComicSource.filterGroups] / [ComicSource.filterList]（分类筛选与分页）、
  * [ComicSource.resolvePathWord]（推荐条目进详情前的标识换算）。
@@ -128,13 +129,10 @@ private const val CATEGORY_PAGE_SIZE = 30
 private const val RESULT_HEADER_INDEX = 1
 
 /**
- * 两页可切换的图源：只保留白名单内且用户已启用的源（未勾选的源不进列表），
- * 顺序跟随「图源管理」页的拖动排序结果（即 [SourceStore.enabled] 的顺序）。
+ * 两页可切换的图源：与「我的 → 图源」当前已启用的图源完全一致（同一份清单、同一套顺序），
+ * 未勾选的源不进列表；顺序即「图源管理」页的拖动排序结果（[SourceStore.enabled] 的顺序）。
  */
-private fun pageSources(context: Context, allowedIds: List<String>): List<ComicSource> {
-    val allow = allowedIds.toSet()
-    return SourceStore.enabled(context).filter { it.id in allow }
-}
+private fun pageSources(context: Context): List<ComicSource> = SourceStore.enabled(context)
 
 /** 当前选中图源；选择项已不可用时退回列表第一个，避免页面无源可用 */
 private fun pickSource(available: List<ComicSource>, wanted: String): ComicSource? =
@@ -160,7 +158,7 @@ fun RecommendScreen(
     val revision = SourceStore.revision
     // 先同步本地记住的选择（只读偏好、不写状态，可在组合期安全调用）
     remember(context) { PageSourcePref.initial(context) }
-    val available = remember(revision) { pageSources(context, PageSourcePref.ids) }
+    val available = remember(revision) { pageSources(context) }
     val source = pickSource(available, PageSourcePref.current)
     val scope = rememberCoroutineScope()
 
@@ -832,7 +830,7 @@ fun CategoryScreen(
     val revision = SourceStore.revision
     // 先同步本地记住的选择（只读偏好、不写状态，可在组合期安全调用）
     remember(context) { PageSourcePref.initialCategory(context) }
-    val available = remember(revision) { pageSources(context, PageSourcePref.categoryIds) }
+    val available = remember(revision) { pageSources(context) }
     val source = pickSource(available, PageSourcePref.currentCategory)
     val gridState = rememberLazyGridState(
         initialFirstVisibleItemIndex = CategoryPageSession.scrollIndex,
