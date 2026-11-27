@@ -68,3 +68,7 @@ output-metadata.json
 *.fixed
 *_test.txt
 docs/_enc_test*.md
+
+# Local working docs (keep local only)
+/GJ comic_交接摘要_*.md
+/GJ comic_当前工作进度.md
