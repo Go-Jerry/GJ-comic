@@ -101,17 +101,19 @@ object AppUpdater {
 
     /**
      * 启动时静默检查：
-     * - 开关关闭 / 距上次检查不足 [UpdatePrefs.MIN_INTERVAL_MS] 时跳过，避免有些用户
-     *   一天开关几十次就触发 GitHub 限流；
+     * - 频率为「不检查」/ 距上次检查不足所选间隔（每天 24 小时、每周 7 天）时跳过，
+     *   避免有些用户一天开关几十次就触发 GitHub 限流；
      * - 用户对同一版本点过「稍后再说」且在 24 小时内，不重复弹窗。
      */
     fun autoCheckOnLaunch(context: Context) {
         val app = context.applicationContext
         attach(app)
-        if (!UpdatePrefs.autoCheck) return
+        UpdatePrefs.ensureLoaded(app)
+        val interval = UpdatePrefs.autoCheckInterval
+        if (!interval.enabled) return
         if (state !is UpdateState.Idle) return
         val now = System.currentTimeMillis()
-        if (now - UpdatePrefs.lastCheckAt(app) < UpdatePrefs.MIN_INTERVAL_MS) return
+        if (now - UpdatePrefs.lastCheckAt(app) < interval.intervalMs) return
         startCheck(app, manual = false)
     }
 

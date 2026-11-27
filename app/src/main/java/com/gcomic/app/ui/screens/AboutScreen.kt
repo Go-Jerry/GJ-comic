@@ -141,16 +141,17 @@ fun AboutScreen(onBack: () -> Unit) {
                         Text("自动检查更新", fontSize = 13.sp)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "启动时静默检查，最短间隔 6 小时，避免触发 GitHub 接口限流",
+                            text = "自动检查频率在「阅读设置 → 应用更新」中调整（每天 / 每周 / 不检查）",
                             fontSize = 11.sp,
                             lineHeight = 16.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    Switch(
-                        checked = UpdatePrefs.autoCheck,
-                        onCheckedChange = { UpdatePrefs.setAutoCheck(context, it) }
+                    Text(
+                        text = UpdatePrefs.autoCheckInterval.label,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

@@ -17,20 +17,43 @@ object UpdatePrefs {
     private const val PREF = "gj_update"
 
     private const val KEY_AUTO_CHECK = "auto_check"
+    private const val KEY_INTERVAL = "auto_check_interval"
     private const val KEY_LAST_CHECK = "last_check_at"
     private const val KEY_IGNORE_VERSION = "ignore_version"
     private const val KEY_IGNORE_AT = "ignore_at"
     private const val KEY_LAST_SEEN = "last_seen_version"
 
-    /** 自动检查的最小间隔：6 小时。GitHub 未登录 API 限流为 60 次/小时，正常使用远达不到 */
-    const val MIN_INTERVAL_MS = 6 * 60 * 60 * 1000L
-
     /** 同一版本被「稍后再说」后，24 小时内不再自动弹窗 */
     private const val IGNORE_WINDOW_MS = 24 * 60 * 60 * 1000L
 
-    /** 自动检查开关，默认开启（Compose 可直接观察） */
-    var autoCheck by mutableStateOf(true)
+    /**
+     * 自动检查更新的频率：替代早期「6 小时固定间隔 + 布尔开关」。
+     * [intervalMs] 为两次自动检查之间的最小间隔，[NEVER] 表示完全不自动检查。
+     */
+    enum class AutoCheckInterval(
+        val label: String,
+        val intervalMs: Long,
+        val desc: String
+    ) {
+        /** 每天最多自动检查一次 */
+        DAILY("每天", 24 * 60 * 60 * 1000L, "启动时静默检查，距上次检查满 24 小时才会再请求"),
+
+        /** 每周最多自动检查一次 */
+        WEEKLY("每周", 7 * 24 * 60 * 60 * 1000L, "启动时静默检查，距上次检查满 7 天才会再请求"),
+
+        /** 关闭自动检查，只能手动检查 */
+        NEVER("不检查", 0L, "不做任何自动检查，只在你点「检查更新」时请求");
+
+        /** 是否启用自动检查 */
+        val enabled: Boolean get() = this != NEVER
+    }
+
+    /** 自动检查频率，默认每天（Compose 可直接观察） */
+    var autoCheckInterval by mutableStateOf(AutoCheckInterval.DAILY)
         private set
+
+    /** 兼容旧调用点：true 等价「每天」，false 等价「不检查」 */
+    val autoCheck: Boolean get() = autoCheckInterval.enabled
 
     private var loaded = false
 
@@ -40,14 +63,36 @@ object UpdatePrefs {
     /** 首次使用时把磁盘值读进来；漏读字段会导致开关显示与实际不一致，故集中在一处读全 */
     fun ensureLoaded(context: Context) {
         if (loaded) return
-        val p = sp(context)
-        autoCheck = p.getBoolean(KEY_AUTO_CHECK, true)
+        autoCheckInterval = readInterval(sp(context))
         loaded = true
     }
 
+    /**
+     * 读取自动检查频率，并完成旧版布尔开关的平滑迁移：
+     * - 已有频率键：直接用它；
+     * - 只有旧的 [KEY_AUTO_CHECK]：true → 每天，false → 不检查，并立即写回频率键；
+     * - 两者都没有（新装）：默认每天。
+     */
+    private fun readInterval(p: android.content.SharedPreferences): AutoCheckInterval {
+        val saved = p.getString(KEY_INTERVAL, null)
+        AutoCheckInterval.values().firstOrNull { it.name == saved }?.let { return it }
+        val legacy = p.getBoolean(KEY_AUTO_CHECK, true)
+        val migrated = if (legacy) AutoCheckInterval.DAILY else AutoCheckInterval.NEVER
+        p.edit().putString(KEY_INTERVAL, migrated.name).apply()
+        return migrated
+    }
+
+    fun setAutoCheckInterval(context: Context, interval: AutoCheckInterval) {
+        autoCheckInterval = interval
+        sp(context).edit().putString(KEY_INTERVAL, interval.name).apply()
+    }
+
+    /** 兼容旧调用点：true → 每天，false → 不检查 */
     fun setAutoCheck(context: Context, enabled: Boolean) {
-        autoCheck = enabled
-        sp(context).edit().putBoolean(KEY_AUTO_CHECK, enabled).apply()
+        setAutoCheckInterval(
+            context,
+            if (enabled) AutoCheckInterval.DAILY else AutoCheckInterval.NEVER
+        )
     }
 
     fun lastCheckAt(context: Context): Long = sp(context).getLong(KEY_LAST_CHECK, 0L)

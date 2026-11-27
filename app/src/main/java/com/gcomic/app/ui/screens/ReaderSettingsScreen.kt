@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gcomic.app.data.AppInfo
 import com.gcomic.app.data.Favorites
 import com.gcomic.app.data.FoldableMode
 import com.gcomic.app.data.PageTurnMode
@@ -59,6 +60,9 @@ import com.gcomic.app.data.ReaderSettingsStore
 import com.gcomic.app.data.StartPage
 import com.gcomic.app.data.TapTurnSide
 import com.gcomic.app.data.UserBackup
+import com.gcomic.app.data.update.AppUpdater
+import com.gcomic.app.data.update.UpdatePrefs
+import com.gcomic.app.data.update.UpdateState
 import com.gcomic.app.ui.components.*
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -98,6 +102,7 @@ fun ReaderSettingsScreen(
                 onOpenBlockedWords = onOpenBlockedWords,
                 onOpenLayoutEditor = onOpenLayoutEditor
             )
+                UpdateGroup(context)
                 Spacer(Modifier.height(28.dp))
             }
         }
@@ -593,6 +598,85 @@ private fun GridColumnsRow(
             valueRange = ReaderSettingsStore.MIN_GRID_COLUMNS.toFloat()..
                 ReaderSettingsStore.MAX_GRID_COLUMNS.toFloat(),
             steps = ReaderSettingsStore.MAX_GRID_COLUMNS - ReaderSettingsStore.MIN_GRID_COLUMNS - 1
+        )
+    }
+}
+
+/**
+ * 应用更新设置（阅读设置页唯一入口）：
+ * - 「检查更新」行：右侧显示当前版本号 / 检查中 / 发现版本 / 下载进度 / 待安装，点击复用 [AppUpdater.checkManually]；
+ * - 「自动检查更新」行：每天 / 每周 / 不检查三选一，替代旧版布尔开关与 6 小时固定间隔。
+ */
+@Composable
+private fun UpdateGroup(context: Context) {
+    UpdatePrefs.ensureLoaded(context)
+    var showFrequencyDialog by remember { mutableStateOf(false) }
+    val state = AppUpdater.state
+
+    SettingsGroup(title = "应用更新") {
+        SetRow(
+            title = "检查更新",
+            value = when (state) {
+                is UpdateState.Checking -> "检查中…"
+                is UpdateState.Available -> "发现 v${state.info.versionName}"
+                is UpdateState.Downloading ->
+                    if (state.percent >= 0) "下载中 ${state.percent}%" else "下载中"
+                is UpdateState.Ready -> "待安装"
+                is UpdateState.Failed -> "失败，点此重试"
+                else -> "v${AppInfo.version(context)}"
+            },
+            showArrow = true,
+            titleColor = if (state is UpdateState.Checking) Rdw.Gray else Rdw.Ink,
+            onClick = { AppUpdater.checkManually(context) }
+        )
+        SetDivider()
+        SetRow(
+            title = "自动检查更新",
+            value = UpdatePrefs.autoCheckInterval.label,
+            showArrow = true,
+            onClick = { showFrequencyDialog = true }
+        )
+    }
+
+    if (showFrequencyDialog) {
+        AlertDialog(
+            onDismissRequest = { showFrequencyDialog = false },
+            title = { Text("自动检查更新频率") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    UpdatePrefs.AutoCheckInterval.values().forEach { interval ->
+                        val selected = interval == UpdatePrefs.autoCheckInterval
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (selected) Rdw.Green.copy(alpha = 0.12f) else Rdw.Card
+                                )
+                                .clickable {
+                                    UpdatePrefs.setAutoCheckInterval(context, interval)
+                                    showFrequencyDialog = false
+                                }
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                if (selected) "${interval.label}（当前）" else interval.label,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (selected) Rdw.Green else Rdw.Ink
+                            )
+                            Text(
+                                interval.desc,
+                                fontSize = 12.sp,
+                                color = Rdw.Gray
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFrequencyDialog = false }) { Text("取消") }
+            }
         )
     }
 }

@@ -253,7 +253,7 @@ fun SourceManagerScreen(
                     Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("脚本图源（Venera 格式）", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Rdw.Ink)
+                                Text("脚本图源", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Rdw.Ink)
                                 Text(
                                     "导入 .js 图源脚本后与内置图源同权使用",
                                     fontSize = 12.sp,
@@ -386,12 +386,6 @@ fun SourceManagerScreen(
                             )
                             Spacer(Modifier.height(2.dp))
                             val pending = source as? PendingSource
-                            Text(
-                                text = external?.subtitle
-                                    ?: if (pending != null) "待实现：接口暂不可匿名解析" else source.id,
-                                fontSize = 12.sp,
-                                color = Rdw.Gray
-                            )
                             // 接口不可解析但站点本身可访问的图源：提供 App 内网页浏览入口
                             if (pending != null && pending.webUrl.isNotBlank() && !deleteMode) {
                                 Spacer(Modifier.height(4.dp))
@@ -725,12 +719,6 @@ fun SourceManagerScreen(
             title = { Text("导入图源脚本") },
             text = {
                 Column {
-                    Text(
-                        "粘贴 Venera 图源脚本内容，或直接选一个 .js 文件。首行建议写 // {\"name\":\"名称\",\"key\":\"唯一标识\"}，导入后出现在上方图源列表里，默认勾选。",
-                        fontSize = 12.sp,
-                        color = Rdw.Gray
-                    )
-                    Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = scriptDraft,
                         onValueChange = {
