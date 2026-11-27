@@ -1,0 +1,176 @@
+[
+  {
+    "file": "baihehui.js",
+    "key": "baihehui",
+    "name": "百合会",
+    "version": "1.0.0"
+  },
+  {
+    "file": "ccc.js",
+    "key": "ccc",
+    "name": "CCC追漫台",
+    "version": "1.0.1"
+  },
+  {
+    "file": "comic_walker.js",
+    "key": "comic_walker",
+    "name": "カドコミ",
+    "version": "1.0.1"
+  },
+  {
+    "file": "comick.js",
+    "key": "comick",
+    "name": "comick",
+    "version": "1.2.0"
+  },
+  {
+    "file": "ehentai.js",
+    "key": "ehentai",
+    "name": "ehentai",
+    "version": "1.2.0"
+  },
+  {
+    "file": "goda.js",
+    "key": "goda",
+    "name": "GoDa漫画",
+    "version": "1.2.1"
+  },
+  {
+    "file": "hcomic.js",
+    "key": "hcomic",
+    "name": "H-Comic",
+    "version": "1.0.0"
+  },
+  {
+    "file": "hitomi.js",
+    "key": "hitomi",
+    "name": "hitomi.la",
+    "version": "1.1.2"
+  },
+  {
+    "file": "hot_manga.js",
+    "key": "hot_manga",
+    "name": "热辣漫画",
+    "version": "1.0.0"
+  },
+  {
+    "file": "ikmmh.js",
+    "key": "ikmmh",
+    "name": "爱看漫",
+    "version": "1.0.6"
+  },
+  {
+    "file": "jcomic.js",
+    "key": "jcomic",
+    "name": "jcomic.net",
+    "version": "1.0.0"
+  },
+  {
+    "file": "jm.js",
+    "key": "jm",
+    "name": "禁漫天堂",
+    "version": "1.4.0"
+  },
+  {
+    "file": "kavita.js",
+    "key": "kavita",
+    "name": "Kavita",
+    "version": "1.0.0"
+  },
+  {
+    "file": "komga.js",
+    "key": "komga",
+    "name": "Komga",
+    "version": "1.0.0"
+  },
+  {
+    "file": "komiic.js",
+    "key": "komiic",
+    "name": "Komiic",
+    "version": "1.0.3"
+  },
+  {
+    "file": "lanraragi.js",
+    "key": "lanraragi",
+    "name": "Lanraragi",
+    "version": "1.2.0"
+  },
+  {
+    "file": "manga_dex.js",
+    "key": "manga_dex",
+    "name": "MangaDex",
+    "version": "1.2.0"
+  },
+  {
+    "file": "manhuagui.js",
+    "key": "manhuagui",
+    "name": "漫画柜",
+    "version": "1.2.1"
+  },
+  {
+    "file": "manwaba.js",
+    "key": "manwaba",
+    "name": "漫蛙吧",
+    "version": "1.0.3"
+  },
+  {
+    "file": "mh1234.js",
+    "key": "mh1234",
+    "name": "漫画1234",
+    "version": "1.0.0"
+  },
+  {
+    "file": "mh18.js",
+    "key": "mh18",
+    "name": "18漫画",
+    "version": "1.0.0"
+  },
+  {
+    "file": "mxs.js",
+    "key": "mxs",
+    "name": "漫小肆",
+    "version": "1.0.0"
+  },
+  {
+    "file": "mycomic.js",
+    "key": "mycomic",
+    "name": "MYCOMIC",
+    "version": "1.1.0"
+  },
+  {
+    "file": "nhentai.js",
+    "key": "nhentai",
+    "name": "nhentai",
+    "version": "1.1.0"
+  },
+  {
+    "file": "shonen_jump_plus.js",
+    "key": "shonen_jump_plus",
+    "name": "少年ジャンプ＋",
+    "version": "1.1.1"
+  },
+  {
+    "file": "wnacg.js",
+    "key": "wnacg",
+    "name": "紳士漫畫",
+    "version": "1.0.6"
+  },
+  {
+    "file": "ykmh.js",
+    "key": "ykmh",
+    "name": "优酷漫画",
+    "version": "1.0.0"
+  },
+  {
+    "file": "gzhman.js",
+    "key": "gzhman",
+    "name": "G站漫画",
+    "version": "1.0.0"
+  },
+  {
+    "file": "manhuaba.js",
+    "key": "manhuaba",
+    "name": "漫吧",
+    "version": "1.0.0"
+  }
+]

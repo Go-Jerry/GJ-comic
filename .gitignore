@@ -1,35 +1,70 @@
-# Gradle files
-.gradle/
+# ============================================================
+# Build output (never commit)
+# ============================================================
 build/
-.kotlin/
-
-# Local configuration file (sdk path, etc)
+*/build/
+out/
+.gradle/
+.gradle-cache/
 local.properties
-
-# Log/OS Files
-*.log
-
-# Android Studio generated files and folders
 captures/
 .externalNativeBuild/
 .cxx/
-*.aab
-*.apk
-output-metadata.json
 
-# IntelliJ
-*.iml
+# IDE
 .idea/
-misc.xml
-deploymentTargetDropDown.xml
-render.experimental.xml
+*.iml
+*.hprof
 
-# Keystore files
+# ============================================================
+# Signing keys and secrets (must never be committed;
+# once leaked the key/token has to be revoked and rotated)
+# ============================================================
 *.jks
 *.keystore
+keystore.properties
+keystore/
+token令牌.txt
+*token*.txt
+*secret*.txt
 
-# Google Services (e.g. APIs or Firebase)
+# ============================================================
+# Archived release packages and logs
+# (keep the repository clean; files stay on disk locally)
+# ============================================================
+*.apk
+*.aab
+*.ap_
+*.part
+*.log
+/release/
+/历史版本/
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# ============================================================
+# Local working material (not part of the source tree)
+# ============================================================
+history/
+shots/
+_shots/
+temp_shots/
+debug/
+_build_logs/
+_seed/
+.kotlin/
+
+# Android/IDE extras
 google-services.json
+output-metadata.json
+/output/
 
-# Android Profiling
-*.hprof
+# Backup and scratch files
+*.bak
+*.orig
+*.rej
+*.fixed
+*_test.txt
+docs/_enc_test*.md

@@ -1,0 +1,264 @@
+package com.gcomic.app.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 横向页面自动识别与分屏槽位规划纯逻辑单测 */
+class PageSpreadTest {
+
+    @Test
+    fun landscapeDetectionUsesWidthGreaterThanHeight() {
+        // 宽严格大于高才算横图
+        assertTrue(PageSpread.isLandscape(1200, 800))
+        assertTrue(PageSpread.isLandscape(2, 1))
+        // 正方图按纵向处理，避免把方图也独占一屏
+        assertFalse(PageSpread.isLandscape(800, 800))
+        assertFalse(PageSpread.isLandscape(800, 1200))
+        // 宽高未解码（0）或异常（负数）一律按纵向处理
+        assertFalse(PageSpread.isLandscape(0, 0))
+        assertFalse(PageSpread.isLandscape(1200, 0))
+        assertFalse(PageSpread.isLandscape(-1200, 800))
+    }
+
+    @Test
+    fun windowSizeGivesLandscapePageItsOwnSlotOnly() {
+        // v2.1.19：横图只落在「独占整屏」这一种槽位里，绝不与纵向页并排。
+        // 第 2 页是横图时，起页 0 的窗口只能是 1（否则横图先在并排屏出现一次、再独占屏出现一次，
+        // 相邻两屏就都含这一张页面）
+        val landscape = setOf(1)
+        assertEquals(1, PageSpread.windowSize(0, 6, 2) { it in landscape })
+        // 起页本身是横图 → 独占屏
+        assertEquals(1, PageSpread.windowSize(1, 6, 2) { it in landscape })
+        // 与横图无关的两张纵向页仍并排两页
+        assertEquals(2, PageSpread.windowSize(2, 6, 2) { it in landscape })
+        // 下一页是横图时，本屏同样退成单页，把横图留给下一槽位
+        val landscapeAt3 = setOf(3)
+        assertEquals(2, PageSpread.windowSize(0, 6, 2) { it in landscapeAt3 })
+        assertEquals(1, PageSpread.windowSize(2, 6, 2) { it in landscapeAt3 })
+        assertEquals(1, PageSpread.windowSize(3, 6, 2) { it in landscapeAt3 })
+    }
+
+    @Test
+    fun singleColumnAlwaysOnePage() {
+        // 整屏单页排版（双页关闭 / 折叠屏折叠）恒为 1 页，与横图识别无关
+        assertEquals(1, PageSpread.windowSize(0, 6, 1) { false })
+        assertEquals(1, PageSpread.windowSize(0, 6, 1) { true })
+    }
+
+    @Test
+    fun windowSizeHandlesBounds() {
+        // 越界 / 空章返回 0，避免异步解码期间页数变化导致越界访问
+        assertEquals(0, PageSpread.windowSize(0, 0, 2) { false })
+        assertEquals(0, PageSpread.windowSize(-1, 5, 2) { false })
+        assertEquals(0, PageSpread.windowSize(5, 5, 2) { false })
+        // 末页只剩一页
+        assertEquals(1, PageSpread.windowSize(4, 5, 2) { false })
+    }
+
+    @Test
+    fun planKeepsDualPageWhenNoLandscape() {
+        // 全纵向：与 v2.1.15 一致，一次翻两页均分
+        val plan = PageSpread.plan(pageCount = 5, columns = 2, stepPages = 2) { false }
+        assertEquals(3, plan.screenCount)
+        assertEquals(listOf(0, 2, 4), (0 until plan.screenCount).map { plan.startOf(it) })
+        assertEquals(listOf(2, 2, 1), (0 until plan.screenCount).map { plan.sizeOf(it) })
+        // 页到槽位：同屏两页落同一槽位
+        assertEquals(0, plan.screenOf(0))
+        assertEquals(0, plan.screenOf(1))
+        assertEquals(1, plan.screenOf(2))
+        assertEquals(2, plan.screenOf(4))
+    }
+
+    @Test
+    fun planGivesLandscapePageItsOwnScreen() {
+        // 第 2 页横图：屏序变为 0-1 | 2 | 3-4
+        val plan = PageSpread.plan(pageCount = 5, columns = 2, stepPages = 2) { it == 2 }
+        assertEquals(3, plan.screenCount)
+        assertEquals(listOf(0, 2, 3), (0 until plan.screenCount).map { plan.startOf(it) })
+        assertEquals(listOf(2, 1, 2), (0 until plan.screenCount).map { plan.sizeOf(it) })
+        assertTrue(plan.isLandscapePage(2))
+        assertFalse(plan.isLandscapePage(1))
+        // 横图页与竖图页不会被划到同一槽位
+        assertEquals(1, plan.screenOf(2))
+        assertEquals(1, plan.screenOf(2))
+        assertEquals(2, plan.screenOf(3))
+    }
+
+    @Test
+    fun planNeverRepeatsLandscapePageInNeighborScreens() {
+        // 第 4 页（下标 3）是横图：屏序 0-1 | 2 | 3 | 4-5
+        // v2.1.19 前是 0-1 | 2+3 并排 | 3 独占，同一张横图被相邻两屏各渲染一次，
+        // 翻页过渡时两屏并存，看起来就是左右两栏显示同一张页面
+        val plan = PageSpread.plan(pageCount = 6, columns = 2, stepPages = 2) { it == 3 }
+        assertEquals(listOf(0, 2, 3, 4), (0 until plan.screenCount).map { plan.startOf(it) })
+        assertEquals(listOf(2, 1, 1, 2), (0 until plan.screenCount).map { plan.sizeOf(it) })
+        // 纵向页 2 单独成屏，不与横图 3 并排
+        assertEquals(listOf(2), plan.pagesFrom(2, rightToLeft = false))
+        // 横图 3 只在自己独占的槽位出现一次
+        assertEquals(3, plan.startOf(2))
+        assertEquals(1, plan.sizeOf(2))
+        assertEquals(listOf(3), plan.pagesFrom(3, rightToLeft = false))
+        // 全章每一页恰好出现一次
+        val seen = mutableListOf<Int>()
+        for (screen in 0 until plan.screenCount) {
+            seen.addAll(plan.pagesOf(screen, rightToLeft = false))
+        }
+        assertEquals((0 until 6).toList(), seen)
+    }
+
+    @Test
+    fun planLandsOnDedicatedScreenWhenLandscapeIsHalfOfPair() {
+        // 跳页 / 记进度落到横图页时，应落在它独占的整屏，而不是与纵向页并排的那一屏
+        val plan = PageSpread.plan(pageCount = 6, columns = 2, stepPages = 2) { it == 3 }
+        assertEquals(1, plan.screenOf(2))
+        assertEquals(2, plan.screenOf(3))
+        assertEquals(3, plan.startOf(plan.screenOf(3)))
+        assertEquals(1, plan.sizeOf(plan.screenOf(3)))
+    }
+
+    @Test
+    fun planCoversEveryPageExactlyOnce() {
+        // 每页恰好一个槽位：既不跳过，也不重复（重复会让相邻两屏出现同一张页面）
+        val landscape = setOf(1, 4, 5)
+        val plan = PageSpread.plan(pageCount = 9, columns = 2, stepPages = 2) { it in landscape }
+        val covered = mutableListOf<Int>()
+        for (screen in 0 until plan.screenCount) {
+            covered.addAll(plan.pagesOf(screen, rightToLeft = false))
+        }
+        assertEquals((0 until 9).toList(), covered)
+        // 横图页恒独占一屏，且第二栏不可能是横图
+        for (screen in 0 until plan.screenCount) {
+            val start = plan.startOf(screen)
+            if (plan.isLandscapePage(start)) assertEquals(1, plan.sizeOf(screen))
+            if (plan.sizeOf(screen) == 2) {
+                assertFalse(plan.isLandscapePage(start + 1))
+            }
+        }
+    }
+
+    @Test
+    fun singleStepPlanKeepsOneSlotPerPage() {
+        // 整屏单页 / 前后移动一页排版：每页一个槽位，槽位下标即页号
+        val plan = PageSpread.plan(pageCount = 4, columns = 1, stepPages = 1) { false }
+        assertEquals(4, plan.screenCount)
+        assertEquals(0, plan.screenOf(0))
+        assertEquals(3, plan.screenOf(3))
+        assertEquals(1, plan.sizeOf(2))
+    }
+
+    @Test
+    fun sizeFromSlotRespectsOffsetAndLandscape() {
+        val plan = PageSpread.plan(pageCount = 6, columns = 2, stepPages = 2) { it == 3 }
+        // 屏 0 起页 0：无偏移两页（0-1）；偏移 1 后起页 1，窗口 1-2 仍两页
+        assertEquals(2, plan.sizeFromSlot(0, 0))
+        assertEquals(2, plan.sizeFromSlot(0, 1))
+        // 屏 1 起页 2 是纵向页，但下一页 3 是横图 → 只放这一页，把横图留给下一槽位
+        assertEquals(1, plan.sizeFromSlot(1, 0))
+        // 同屏内单页平移一页后起页变成横图 3 → 只剩一页
+        assertEquals(1, plan.sizeFromSlot(1, 1))
+        // 横图独占屏无偏移时只显示该横图一页
+        assertEquals(1, plan.sizeFromSlot(2, 0))
+        // 单页平移一格后起页后移到下一页 4（与其后 5 并排），不再停留在横图
+        assertEquals(2, plan.sizeFromSlot(2, 1))
+        // 偏移越界（负值）按 0 处理，不崩溃
+        assertEquals(2, plan.sizeFromSlot(0, -3))
+    }
+
+    @Test
+    fun screenOfClampsOutOfRangePage() {
+        val plan = PageSpread.plan(pageCount = 3, columns = 2, stepPages = 2) { false }
+        // 页号越界夹到首 / 末槽，保证异步解码期间不越界
+        assertEquals(0, plan.screenOf(-5))
+        assertEquals(plan.screenCount - 1, plan.screenOf(99))
+        // 空章：槽位数为 0，起页 / 页数安全返回
+        val empty = PageSpread.plan(pageCount = 0, columns = 2, stepPages = 2) { false }
+        assertEquals(0, empty.screenCount)
+        assertEquals(0, empty.startOf(0))
+        assertEquals(0, empty.sizeOf(0))
+    }
+
+    @Test
+    fun signatureChangesWithLandscapeLayout() {
+        // 布局签名用于 Compose key：横图识别结果变化必须触发重建，否则分屏会停在旧排版
+        val vertical = PageSpread.plan(pageCount = 4, columns = 2, stepPages = 2) { false }
+        val withLandscape = PageSpread.plan(pageCount = 4, columns = 2, stepPages = 2) { it == 1 }
+        assertTrue(vertical.signature() != withLandscape.signature())
+        val sameAgain = PageSpread.plan(pageCount = 4, columns = 2, stepPages = 2) { false }
+        assertEquals(vertical.signature(), sameAgain.signature())
+    }
+
+    @Test
+    fun pagesFromFollowsReadingOrder() {
+        // 横图页单独成屏，右向左阅读时先读的一页排在右侧
+        val plan = PageSpread.plan(pageCount = 4, columns = 2, stepPages = 2) { false }
+        assertEquals(listOf(0, 1), plan.pagesFrom(0, rightToLeft = false))
+        assertEquals(listOf(1, 0), plan.pagesFrom(0, rightToLeft = true))
+        // 横图屏只有一页
+        val withLandscape = PageSpread.plan(pageCount = 4, columns = 2, stepPages = 2) { it == 2 }
+        assertEquals(listOf(2), withLandscape.pagesFrom(2, rightToLeft = false))
+        assertEquals(listOf(2), withLandscape.pagesFrom(2, rightToLeft = true))
+    }
+
+    // ---- v2.1.19 「双页模式两侧翻页后左右两栏显示同一张页面」回归覆盖 ----
+
+    @Test
+    fun dualColumnsNeverShowSamePageWithinScreen() {
+        // 左右两栏任何组合下都不能是同一页：整章全纵向，逐屏 + 逐偏移校验
+        val plan = PageSpread.plan(pageCount = 10, columns = 2, stepPages = 2) { false }
+        for (screen in 0 until plan.screenCount) {
+            for (offset in 0..1) {
+                val pages = plan.pagesOfSlot(screen, offset, screen, rightToLeft = false)
+                assertEquals("屏 $screen 偏移 $offset 出现重复页: $pages", pages.distinct().size, pages.size)
+            }
+        }
+        // 从右往左阅读同样成立
+        for (screen in 0 until plan.screenCount) {
+            val pages = plan.pagesOfSlot(screen, 0, screen, rightToLeft = true)
+            assertEquals(pages.distinct().size, pages.size)
+        }
+    }
+
+    @Test
+    fun neighborScreensNeverSharePages() {
+        // 整屏推进（无偏移）时相邻两屏不得有共同页面 —— 「翻页后左右两栏是同一张图」的直接判据。
+        // 侧边按钮的单页偏移态允许与相邻屏重叠一页（这正是屏内平移一页的语义），
+        // 但绝不允许与相邻屏呈现完全相同的页面组合。
+        val landscapes = listOf(emptySet(), setOf(1), setOf(3), setOf(1, 4), setOf(2, 5, 7))
+        for (landscape in landscapes) {
+            val plan = PageSpread.plan(pageCount = 10, columns = 2, stepPages = 2) { it in landscape }
+            for (screen in 0 until plan.screenCount - 1) {
+                val current = plan.pagesOfSlot(screen, 0, screen, rightToLeft = false).toSet()
+                val next = plan.pagesOfSlot(screen + 1, 0, screen, rightToLeft = false).toSet()
+                assertTrue(
+                    "横图集 $landscape 屏 $screen 与下一屏共享页面 $current / $next",
+                    (current intersect next).isEmpty()
+                )
+                val stepped = plan.pagesOfSlot(screen, 1, screen, rightToLeft = false).toSet()
+                assertTrue(
+                    "横图集 $landscape 屏 $screen 单页平移后与下一屏完全相同 $stepped / $next",
+                    stepped != next
+                )
+            }
+        }
+    }
+
+    @Test
+    fun singleStepOffsetOnlyAffectsOwnerScreen() {
+        // 侧边按钮单页步进：spreadOffset 只对归属屏生效，其余屏必须按规划起页渲染，
+        // 否则相邻屏会一起后移，两屏呈现同一组页面
+        val plan = PageSpread.plan(pageCount = 8, columns = 2, stepPages = 2) { false }
+        val offsetScreen = 1
+        assertEquals(listOf(0, 1), plan.pagesOfSlot(0, 1, offsetScreen, rightToLeft = false))
+        assertEquals(listOf(3, 4), plan.pagesOfSlot(1, 1, offsetScreen, rightToLeft = false))
+        assertEquals(listOf(4, 5), plan.pagesOfSlot(2, 1, offsetScreen, rightToLeft = false))
+        // 归属屏自己按 offset 后移，与「整屏推进」落点区分开
+        assertEquals(listOf(2, 3), plan.pagesOfSlot(1, 0, offsetScreen, rightToLeft = false))
+        // offsetScreen 越界（尚未设置时为 -1）时全部按规划起页渲染
+        assertEquals(listOf(0, 1), plan.pagesOfSlot(0, 1, -1, rightToLeft = false))
+        // 空章安全返回
+        val empty = PageSpread.plan(pageCount = 0, columns = 2, stepPages = 2) { false }
+        assertTrue(empty.pagesOfSlot(0, 1, 0, rightToLeft = false).isEmpty())
+    }
+}

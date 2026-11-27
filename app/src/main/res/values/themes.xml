@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.GComic" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <!-- 顶栏为浅灰 #F2F4F3，状态栏图标改用深色，否则灰条上图标看不清 -->
+        <item name="android:windowLightStatusBar">true</item>
+        <!-- 窗口底色与顶栏同色，避免状态栏/启动阶段露出默认深色背景 -->
+        <item name="android:windowBackground">#F2F4F3</item>
+    </style>
+</resources>

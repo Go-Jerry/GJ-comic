@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  更新模块的 FileProvider 路径：
+  安装包下载到 filesDir/update/，经 content:// 交给系统安装器
+  （Android 7.0+ 直接传 file:// 会抛 FileUriExposedException）。
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path name="update_apk" path="update/" />
+    <cache-path name="update_cache" path="update/" />
+</paths>
