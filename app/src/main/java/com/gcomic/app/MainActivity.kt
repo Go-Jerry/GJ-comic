@@ -227,12 +227,12 @@ private fun localDetailRoute(comicId: String, split: String = "", shelfTab: Int 
 
 /**
  * 底导收起时纯下滑的距离（不做任何缩放）。
- * 导航条高 40dp、距屏幕底 30dp，合计 70dp；条内每项为「16dp 图标 + 2dp 间隙 + 14dp 文字」，
- * 居中排布后图标位于条内 4~20dp、文字位于 22~36dp。
- * 下沉 48dp 后条内 0~22dp 仍在屏内：图标整行完整可见，文字已落到屏幕外（并在收起时淡出）。
+ * 导航条高 52dp、距屏幕底 30dp，合计 82dp；条内每项为「16dp 图标 + 8dp 间隙 + 14dp 文字」，
+ * 居中排布后图标位于条内 7~23dp、文字位于 31~45dp（图标上方留白比旧版多，图标与文字间距也更大）。
+ * 下沉 56dp 后条内 0~26dp 仍在屏内：图标整行完整可见（下方还留 3dp），文字已落到屏幕外（并在收起时淡出）。
  * 系统导航栏占位（navBarBottomInset）另外叠加，否则有手势条/导航栏的设备图标会重新被遮住。
  */
-private val NAV_BAR_COLLAPSE_SHIFT = 48.dp
+private val NAV_BAR_COLLAPSE_SHIFT = 56.dp
 
 /** 从当）
  * Context 向上找到宿主 Activity（用于在启动页再按返回时逢）出软件）
@@ -876,7 +876,7 @@ var splitTarget by remember(entry) {
                             .fillMaxHeight()
                             .background(Color.White)
                             // 底部给悬浮导航胶囊留出空间
-                            .padding(bottom = 78.dp + navBarBottomInset)
+                            .padding(bottom = 90.dp + navBarBottomInset)
                     ) {
                         val closePane: () -> Unit = { splitOverlayTarget = null }
                         when (overlayTarget) {
@@ -943,7 +943,7 @@ var splitTarget by remember(entry) {
                             )
                             .offset(y = navBarCollapseShift.value)
                             // 收起时只做位移、不做淡出与缩放：屏幕底端留一条白条，整行图标留在屏幕内
-                            .height(40.dp)
+                            .height(52.dp)
                             .shadow(8.dp, RoundedCornerShape(20.dp), clip = false)
                             .clip(RoundedCornerShape(20.dp))
                             .background(Color.White)
@@ -953,7 +953,7 @@ var splitTarget by remember(entry) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(40.dp),
+                                .height(52.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             tabs.forEach { tab ->
@@ -990,7 +990,7 @@ var splitTarget by remember(entry) {
                                         tint = if (isSelected) Rdw.Green else Rdw.Gray,
                                         modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(Modifier.height(2.dp))
+                                    Spacer(Modifier.height(8.dp))
                                     // 收起时文字淡出：条内只留一行图标完整露在屏幕内
                                     Text(
                                         text = tab.label,
