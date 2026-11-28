@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -438,6 +439,9 @@ fun BookshelfScreen(
     var scrollingToTop by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableStateOf(0) }
     var checkingUpdates by remember { mutableStateOf(false) }
+
+    /** 批量检查更新的结果：超时 / 有书籍检查失败时非空，据此弹出提示并列出书名 */
+    var scanReport by remember { mutableStateOf<UpdateChecker.ScanReport?>(null) }
     var permissionTick by remember { mutableStateOf(0) }
     var showImportDialog by remember { mutableStateOf(false) }
     var zipImporting by remember { mutableStateOf(false) }
@@ -746,13 +750,22 @@ var groupTick by remember { mutableStateOf(0) }
         checkingUpdates = true
         refreshTick++
         scope.launch {
-            val count = runCatching { UpdateChecker.checkAll(context) }.getOrDefault(0)
+            val report = runCatching { UpdateChecker.checkAllReport(context) }.getOrNull()
             checkingUpdates = false
-            Toast.makeText(
-                context,
-                if (count > 0) "检查完成，${count} 本有更新" else "检查完成，暂无更新",
-                Toast.LENGTH_SHORT
-            ).show()
+            if (report == null) {
+                Toast.makeText(context, "检查失败，请稍后重试", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            // 全部检查成功：沿用原有轻提示；有失败 / 超时则弹窗列出书名
+            if (report.failedTitles.isEmpty() && !report.timedOut) {
+                Toast.makeText(
+                    context,
+                    if (report.updatedCount > 0) "检查完成，${report.updatedCount} 本有更新" else "检查完成，暂无更新",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                scanReport = report
+            }
         }
     }
 

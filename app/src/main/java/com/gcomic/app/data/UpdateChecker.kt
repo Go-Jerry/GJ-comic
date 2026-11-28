@@ -9,15 +9,16 @@ import com.gcomic.app.data.online.OnlineChapter
 import com.gcomic.app.data.online.OnlineComic
 import com.gcomic.app.data.online.Sources
 import java.text.SimpleDateFormat
+import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,6 +44,23 @@ object UpdateChecker {
 
     /** 缓存的章节名最长保留多少字符，避免异常长的标题撑爆偏好文件 */
     private const val MAX_CHAPTER_NAME = 60
+
+    /**
+     * 一次整批检查的结果，供书架提示使用。
+     *
+     * - [totalCount]：本次待检查的收藏总数；
+     * - [checkedCount]：真正拿到详情的数量（失败与超时未完成的不计）；
+     * - [updatedCount]：发现有更新的数量（结果已照常应用到书架）；
+     * - [failedTitles]：检查失败 / 超时未完成的书籍名称，按书架顺序；
+     * - [timedOut]：是否因整批总超时提前结束。
+     */
+    data class ScanReport(
+        val totalCount: Int,
+        val checkedCount: Int,
+        val updatedCount: Int,
+        val failedTitles: List<String>,
+        val timedOut: Boolean
+    )
 
     private var prefs: SharedPreferences? = null
 
@@ -148,7 +166,7 @@ object UpdateChecker {
         ensureLoaded(context)
         Favorites.ensureLoaded(context)
         scanLock.withLock {
-            if (checkedToday(context)) 0 else runScan(context)
+            if (checkedToday(context)) 0 else runScan(context).updatedCount
         }
     }
 
@@ -156,13 +174,27 @@ object UpdateChecker {
      * 手动检查所有在线收藏的更新状态（书架刷新按钮，不受「每天一次」限制）；
      * 返回本次发现有更新的收藏数量。
      */
-    suspend fun checkAll(context: Context): Int = withContext(Dispatchers.IO) {
+    suspend fun checkAll(context: Context): Int = checkAllReport(context).updatedCount
+
+    /**
+     * 同 [checkAll]，额外返回失败 / 超时的书籍名单与统计信息，供书架弹出提示。
+     * 整批受与书籍数量挂钩的总超时约束，到点立即返回，已成功的结果照常应用。
+     */
+    suspend fun checkAllReport(context: Context): ScanReport = withContext(Dispatchers.IO) {
         ensureLoaded(context)
         Favorites.ensureLoaded(context)
         scanLock.withLock { runScan(context) }
     }
 
-    private suspend fun runScan(context: Context): Int {
+    /**
+     * 扫描全部收藏并应用结果。
+     *
+     * 整批检查受 [UpdateScanBudget.totalTimeoutMs]（按书籍数量计算）约束：到点立即结束，
+     * 已经拿到的结果照常应用（红点 / 章节名 / 更新时间 / 因更新置顶），
+     * 未完成的书统一计入失败名单返回，由界面提示用户。
+     * 单本另有 [UpdateScanBudget.perBookTimeoutMs] 上限，避免个别卡死的图源拖住整批。
+     */
+    private suspend fun runScan(context: Context): ScanReport {
         val favorites = Favorites.items.toList()
         val favoriteKeys = favorites.mapTo(mutableSetOf()) { it.key }
         if (favorites.isEmpty()) {
@@ -171,22 +203,52 @@ object UpdateChecker {
             if (latestChapters.isNotEmpty()) latestChapters = emptyMap()
             if (updateTimes.isNotEmpty()) updateTimes = emptyMap()
             persist()
-            return 0
+            return ScanReport(0, 0, 0, emptyList(), false)
         }
+
+        // 探测结果按「完成即写入」的线程安全容器收集：整批超时被取消时，
+        // 已经探测完的书不会跟着丢失，仍可正常应用
+        val done = Collections.synchronizedList(mutableListOf<Pair<OnlineComic, Latest?>>())
+        val totalTimeoutMs = UpdateScanBudget.totalTimeoutMs(favorites.size)
+        val perBookTimeoutMs = UpdateScanBudget.perBookTimeoutMs
+        val finished = withTimeoutOrNull(totalTimeoutMs) {
+            favorites.chunked(BATCH).forEach { chunk ->
+                coroutineScope {
+                    chunk.forEach { comic ->
+                        launch {
+                            // 单本上限：超时按「本本失败」处理，不让一本书把整批拖住
+                            val latest = withTimeoutOrNull(perBookTimeoutMs) { probe(comic) }
+                            done.add(comic to latest)
+                        }
+                    }
+                }
+            }
+            true
+        } ?: false
+
+        val results = HashMap<String, Latest?>()
+        done.forEach { (comic, latest) -> results[comic.key] = latest }
         val found = linkedSetOf<String>()
         val scanned = linkedMapOf<String, Latest>()
-        favorites.chunked(BATCH).forEach { chunk ->
-            val results = coroutineScope {
-                chunk.map { comic -> async { comic.key to probe(comic) } }.awaitAll()
+        val failedTitles = mutableListOf<String>()
+        var checked = 0
+        favorites.forEach { comic ->
+            if (!results.containsKey(comic.key)) {
+                // 整批超时：这一本还没轮到（或正在检查被打断）
+                failedTitles.add(comic.title)
+                return@forEach
             }
-            results.forEach { (key, latest) ->
-                scanned[key] = latest
-                val marker = latest.marker
-                if (marker.isEmpty()) return@forEach
-                val previous = snapshot[key]
-                if (previous != null && previous != marker) found.add(key)
-                snapshot[key] = marker
+            val latest = results[comic.key] ?: run {
+                failedTitles.add(comic.title)
+                return@forEach
             }
+            checked++
+            scanned[comic.key] = latest
+            val marker = latest.marker
+            if (marker.isEmpty()) return@forEach
+            val previous = snapshot[comic.key]
+            if (previous != null && previous != marker) found.add(comic.key)
+            snapshot[comic.key] = marker
         }
         // ① 更新状态只增不减：已在集合里的收藏即使本次检查无新变化也保留，
         //    只能由 markSeen（进入详情页）清除；重复的自动 / 手动检查不会清掉已有状态。
@@ -214,7 +276,13 @@ object UpdateChecker {
         if (merged.isNotEmpty()) {
             ShelfOrder.pinOnline(context, (found.toList() + merged.toList()).distinct())
         }
-        return found.size
+        return ScanReport(
+            totalCount = favorites.size,
+            checkedCount = checked,
+            updatedCount = found.size,
+            failedTitles = failedTitles,
+            timedOut = !finished
+        )
     }
 
     /**
@@ -222,11 +290,12 @@ object UpdateChecker {
      *
      * 「更新至」优先用 chapters 里编号最大的章节名（各图源章节列表排序方向不一致，
      * 按编号取最大值比取首/末更可靠）；chapters 取不到时才退回 updated 字段。
+     * 图源不存在或详情请求失败返回 null，由调用方计入「检查失败」。
      */
-    private suspend fun probe(comic: OnlineComic): Latest {
-        val source = Sources.byId(comic.sourceId) ?: return Latest("", "")
+    private suspend fun probe(comic: OnlineComic): Latest? {
+        val source = Sources.byId(comic.sourceId) ?: return null
         val detail = runCatching { source.detail(comic.pathWord) }.getOrNull()
-            ?: return Latest("", "")
+            ?: return null
         val updated = detail.comic.updated.trim()
         val group = detail.groups.firstOrNull()
         val chapterName = if (group != null) {
@@ -326,3 +395,41 @@ private val CHAPTER_NUMBER = Regex("(\\d+(?:\\.\\d+)?)")
 
 /** 章节量词：出现这些字样的字符串视为「像章节名」 */
 private val CHAPTER_WORD = Regex("[话話章回卷集期]\\s*\\d|\\d+\\s*[话話章回卷集期]|第\\s*\\d+")
+
+/**
+ * 书架批量检查更新的时间预算（与本次待检查书籍数量挂钩）。
+ *
+ * 设计取向：宁可提前结束并提示失败名单，也不让界面无限停在「检查中」。
+ * - [BASE_MS]：固定开销（客户端初始化、首个请求往返）；
+ * - [PER_BOOK_MS]：每本书预留的基础耗时，书籍越多总预算越长；
+ * - 总量夹在 [MIN_MS] ~ [MAX_MS] 之间：书目很少时不至于过于激进，书目极多时也不会无上限等待。
+ *
+ * 实际扫描按 4 路并发（[UpdateChecker] 内部 BATCH），真实耗时远低于这里的预留，
+ * 预留量即是「留足余量」的部分，只有站点整体无响应时才会真正触发超时。
+ */
+object UpdateScanBudget {
+
+    /** 固定开销（毫秒） */
+    const val BASE_MS = 20_000L
+
+    /** 每本书预留的基础耗时（毫秒） */
+    const val PER_BOOK_MS = 1_500L
+
+    /** 总超时下限（毫秒） */
+    const val MIN_MS = 30_000L
+
+    /** 总超时上限（毫秒），避免书目极多时无限等待 */
+    const val MAX_MS = 8 * 60_000L
+
+    /** 单本上限（毫秒）：一次详情请求 + 一次章节请求都够用 */
+    const val PER_BOOK_TIMEOUT_MS = 15_000L
+
+    /** 单本超时（毫秒），供扫描时逐本兜底 */
+    val perBookTimeoutMs: Long get() = PER_BOOK_TIMEOUT_MS
+
+    /** 按待检查书籍数量计算整批总超时（毫秒） */
+    fun totalTimeoutMs(bookCount: Int): Long {
+        val count = bookCount.coerceAtLeast(0)
+        return (BASE_MS + PER_BOOK_MS * count).coerceIn(MIN_MS, MAX_MS)
+    }
+}
