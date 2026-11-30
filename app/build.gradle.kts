@@ -54,8 +54,8 @@ android {
         applicationId = "com.gcomic.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 155
-        versionName = "2.5.21"
+        versionCode = 156
+        versionName = "2.5.22"
 
         // 更新模块读取 GitHub API 用。值是 Base64 编码�?token（构建期�?local.properties 读取），
         // 不是明文，避�?token 以可读字符串落在 APK 里；空字符串表示未配置，运行时降级为未认证请求�?

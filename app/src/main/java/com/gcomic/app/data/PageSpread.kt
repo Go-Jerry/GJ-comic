@@ -208,6 +208,10 @@ class SpreadPlan internal constructor(
         val safe = screen.coerceIn(0, screenCount - 1)
         val shift = offset.coerceIn(0, (columns - 1).coerceAtLeast(0))
         if (shift == 0) return 0
+        // v2.5.22：单页屏（横图独占屏、相邻页是横图的竖图屏、末页落单屏）不接受偏移。
+        // 它没有第二栏可就地平移，一旦被平移起页就会挪到下一槽位的起页上，
+        // 该屏本该显示的那一页整屏不出现（真机表现为「单页屏卡住 / 后移一页点了没反应」）
+        if (sizeFrom(starts[safe]) <= 1) return 0
         return if (starts[safe] + shift >= pageCount) 0 else shift
     }
 

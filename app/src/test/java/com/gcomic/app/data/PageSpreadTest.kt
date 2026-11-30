@@ -302,4 +302,75 @@ class PageSpreadTest {
         assertEquals(0, plan.stickyOffset(1, 0))
     }
 
+    @Test
+    fun stickyOffset_neverShiftsSinglePageScreens() {
+        // v2.5.22：单页屏（横图独占屏 / 相邻页是横图的竖图屏 / 末页落单屏）不接受单页偏移。
+        // 一旦被平移，起页会挪到下一槽位起页上，该屏本页整屏不出现（真机表现为单页屏后移一页点了没反应）
+        // 规划：页 2 是横图 → 屏 0 = [0]（下一页横图，竖图落单屏）、屏 1 = [1]（横图独占）、屏 2 起页 2
+        val plan = PageSpread.plan(pageCount = 6, columns = 2, stepPages = 2) { it == 1 }
+        assertEquals(0, plan.startOf(0))
+        assertEquals(1, plan.sizeOf(0))
+        assertEquals(1, plan.startOf(1))
+        assertEquals(1, plan.sizeOf(1))
+        for (screen in 0 until plan.screenCount) {
+            if (plan.sizeOf(screen) <= 1) {
+                assertEquals(
+                    "单页屏 $screen 不得接受单页偏移",
+                    0,
+                    plan.stickyOffset(screen, 1)
+                )
+            }
+        }
+        // 单页屏起页不受偏移影响：渲染与步进都以规划起页为基准，后移 / 上一页才能逐页推进
+        assertEquals(0, plan.startOf(0) + plan.stickyOffset(0, 1))
+        assertEquals(1, plan.startOf(1) + plan.stickyOffset(1, 1))
+        // 末页落单屏（奇数页数）同样不接受偏移
+        val odd = PageSpread.plan(pageCount = 5, columns = 2, stepPages = 2) { false }
+        val last = odd.screenCount - 1
+        assertEquals(1, odd.sizeOf(last))
+        assertEquals(0, odd.stickyOffset(last, 1))
+    }
+
+    @Test
+    fun singleStep_fromSinglePageScreenReachesNextPageScreen() {
+        // 单页屏上「后移一页」必须能推进到下一页所在屏，不会停在原屏
+        val plan = PageSpread.plan(pageCount = 6, columns = 2, stepPages = 2) { it == 1 }
+        // 屏 0 是单页屏（只有第 1 页），后移一页 → 第 2 页（横图独占屏 1）
+        val curScreen = 0
+        val base = plan.startOf(curScreen) + plan.stickyOffset(curScreen, 1)
+        assertEquals(0, base)
+        val targetPage = base + 1
+        val targetScreen = plan.screenOf(targetPage)
+        assertEquals(1, targetScreen)
+        assertTrue("目标屏起页必须大于当前屏起页", plan.startOf(targetScreen) > base)
+        // 横图独占屏再后移一页 → 第 3 页所在屏
+        val base2 = plan.startOf(1) + plan.stickyOffset(1, 1)
+        assertEquals(1, base2)
+        val screen3 = plan.screenOf(base2 + 1)
+        assertEquals(2, screen3)
+        assertTrue(plan.startOf(screen3) > base2)
+        // 单页屏上「上一页」同样能回退
+        val back = plan.screenOf(base2 - 1)
+        assertEquals(0, back)
+        assertTrue(plan.startOf(back) < base2)
+    }
+
+    @Test
+    fun singleStep_everyScreenAdvancesOnePage() {
+        // 任何一屏（含单页屏）上点后移一页都必然换屏，不会出现「停在原页 / 无响应」
+        val landscapes = listOf(emptySet(), setOf(1), setOf(2), setOf(1, 4), setOf(3, 5, 6))
+        for (landscape in landscapes) {
+            val plan = PageSpread.plan(pageCount = 9, columns = 2, stepPages = 2) { it in landscape }
+            for (screen in 0 until plan.screenCount) {
+                val base = plan.startOf(screen) + plan.stickyOffset(screen, 1)
+                val target = base + 1
+                if (target >= plan.pageCount) continue
+                assertTrue(
+                    "横图集 $landscape 屏 $screen（起页 $base）后移一页后仍停在原屏",
+                    plan.startOf(plan.screenOf(target)) > base
+                )
+            }
+        }
+    }
+
 }

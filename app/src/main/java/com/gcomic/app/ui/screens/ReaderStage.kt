@@ -1249,10 +1249,24 @@ private fun SlotContent(
             // 本屏并排页数：横图起页 / 整屏单页排版为 1；两张纵向页并排为 2
             val columns = plan.sizeFromSlot(slot - 1, slotOffset)
             if (columns <= 1) {
-                // v2.5.20：本屏只有一页（横图独占屏、双页幅面下相邻页是横图，或整屏单页排版）
-                // 一律整屏渲染：按可用宽高等比适配并居中，不再只占半屏、
-                // 也不再被挤到「下一页」那一侧，后续并排屏的版面因此保持对齐
-                pageContent(startPage, contentColor, false)
+                // v2.5.22：单页屏只占半屏。v2.5.20 把这里改成整屏渲染属误改（竖图被拉伸铺满整屏），
+                // 现恢复半屏：页面按并排屏里单独一页的宽高显示，另一半留黑。
+                // 落位按页序奇偶：从右往左阅读时偶数页在右半、奇数页在左半，
+                // 与并排屏的摆放一致，前后翻页时同一页不会左右跳位，也不会被挤到「下一页」那一侧
+                if (plan.columns >= 2) {
+                    val pageOnRight = if (rightToLeft) startPage % 2 == 0 else startPage % 2 == 1
+                    Row(modifier = modifier.fillMaxSize()) {
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            if (!pageOnRight) pageContent(startPage, contentColor, false)
+                        }
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            if (pageOnRight) pageContent(startPage, contentColor, false)
+                        }
+                    }
+                } else {
+                    // 整屏单页排版（非双页）：一页就是一屏，照旧铺满
+                    pageContent(startPage, contentColor, false)
+                }
             } else {
                 // 双页：一屏并排两页，两页之间用细分割线隔开；从右往左阅读时先读页排在右侧。
                 // 页序统一由 plan.pagesOfSlot 计算（同一 page 只会出现一次，两栏不可能重复同一页）
