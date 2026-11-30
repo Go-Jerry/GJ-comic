@@ -600,24 +600,56 @@ fun ReaderStage(
                 // v2.5.20：整屏翻页以「真实起页」为准——上一页必定落到起页更小的最近一屏，
                 // 下一页必定落到起页更大的最近一屏。旧实现只把槽位 ±1，双页幅面下相邻槽位的
                 // 起页可能与当前起页相同（画面停在原地），这就是「上一页点了没反应」的来源
-                val targetScreen = if (forward) {
-                    (0 until plan.screenCount).firstOrNull { plan.startOf(it) > base }
-                } else {
-                    ((plan.screenCount - 1) downTo 0).firstOrNull { plan.startOf(it) < base }
-                }
-                if (targetScreen != null) {
-                    // 落位后按该屏规划起页排版：单页偏移清零，起页与规划完全对齐
-                    spreadOffset = 0
-                    val targetStart = plan.startOf(targetScreen).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-                    turnAnchor = targetStart
-                    currentPage = targetStart
-                    onPageChangedState(targetStart)
-                    val targetSlot = targetScreen + 1
+                // v2.5.23：翻整屏时沿用当前屏内偏移（前移/后移一页调整过的奇偶），
+                // 按「当前起页 ± 本屏并排页数」推进再换算回目标屏内偏移，前后方向都不把偏移清零，
+                // 调整后的左右奇偶关系因此保持不变（例如 2-3 后点下一页得 4-5，再点上一页回到 2-3）
+                val stepNow = plan.sizeFromSlot(curScreen, spreadOffset)
+                    .coerceIn(1, plan.columns.coerceAtLeast(1))
+                var stepTarget = base + if (forward) stepNow else -stepNow
+                if (!forward && stepTarget < 0 && base > 0) stepTarget = 0
+                if (forward && stepTarget >= pageCount && base < pageCount - 1) stepTarget = pageCount - 1
+                val stepScreen = if (stepTarget in 0 until pageCount) plan.screenOf(stepTarget) else -1
+                val stepScreenStart = if (stepScreen >= 0) plan.startOf(stepScreen) else -1
+                if (stepScreen >= 0 && stepScreenStart != plan.startOf(curScreen)) {
+                    // 目标屏是真屏：偏移按目标起页换算，单页屏（横图独占 / 末页落单）没有左右顺位，
+                    // 末屏后移会越过页尾时 stickyOffset 同样归一为 0，保证记录页与渲染页一致
+                    val desiredShift = (stepTarget - stepScreenStart)
+                        .coerceIn(0, (plan.columns - 1).coerceAtLeast(0))
+                    val targetShift = plan.stickyOffset(stepScreen, desiredShift)
+                    val targetPage = (stepScreenStart + targetShift)
+                        .coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                    spreadOffset = targetShift
+                    turnAnchor = targetPage
+                    currentPage = targetPage
+                    onPageChangedState(targetPage)
+                    val targetSlot = stepScreen + 1
                     if (targetSlot != curSlot) scope.launch { pagerState.animateScrollToPage(targetSlot) }
-                } else if (forward && hasNextChapter) {
-                    onNextChapter()
-                } else if (!forward && hasPrevChapter) {
-                    onPrevChapter()
+                } else {
+                    // 边界回退（章首/章末夹取后仍停在同一屏）：改按起页找相邻屏，
+                    // 偏移依旧沿用当前顺位；若沿用后起页没有前移则退回该屏对齐起页
+                    val fallbackScreen = if (forward) {
+                        (0 until plan.screenCount).firstOrNull { plan.startOf(it) > base }
+                    } else {
+                        ((plan.screenCount - 1) downTo 0).firstOrNull { plan.startOf(it) < base }
+                    }
+                    if (fallbackScreen != null) {
+                        val fbStart = plan.startOf(fallbackScreen)
+                        val fbShift = plan.stickyOffset(fallbackScreen, shift)
+                        val candidate = (fbStart + fbShift).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                        // 沿用顺位后起页没有前移（仍停在当前页）：退回该屏对齐起页，保证一次点击必推进
+                        val fbPage = if (candidate == base) fbStart else candidate
+                        val fbApplied = if (fbPage == fbStart) 0 else fbShift
+                        spreadOffset = fbApplied
+                        turnAnchor = fbPage
+                        currentPage = fbPage
+                        onPageChangedState(fbPage)
+                        val targetSlot = fallbackScreen + 1
+                        if (targetSlot != curSlot) scope.launch { pagerState.animateScrollToPage(targetSlot) }
+                    } else if (forward && hasNextChapter) {
+                        onNextChapter()
+                    } else if (!forward && hasPrevChapter) {
+                        onPrevChapter()
+                    }
                 }
             }
         }
@@ -1249,11 +1281,13 @@ private fun SlotContent(
             // 本屏并排页数：横图起页 / 整屏单页排版为 1；两张纵向页并排为 2
             val columns = plan.sizeFromSlot(slot - 1, slotOffset)
             if (columns <= 1) {
-                // v2.5.22：单页屏只占半屏。v2.5.20 把这里改成整屏渲染属误改（竖图被拉伸铺满整屏），
-                // 现恢复半屏：页面按并排屏里单独一页的宽高显示，另一半留黑。
-                // 落位按页序奇偶：从右往左阅读时偶数页在右半、奇数页在左半，
-                // 与并排屏的摆放一致，前后翻页时同一页不会左右跳位，也不会被挤到「下一页」那一侧
-                if (plan.columns >= 2) {
+                // v2.5.23：单页屏按图向区分渲染。
+                // - 横向图（宽 > 高）：独占一屏时按整屏铺开显示，横向图在半屏里会被压得太小；
+                // - 竖向图单独成屏：仍只占半屏（按并排屏里单独一页的宽高显示，另一半留黑），
+                //   落位按页序奇偶（从右往左阅读时偶数页在左半、奇数页在右半），
+                //   与并排屏的摆放一致，前后翻页时同一页不会左右跳位。
+                // 整屏单页排版（非双页）本身一页就是一屏，走下面的铺满分支。
+                if (plan.columns >= 2 && !plan.isLandscapePage(startPage)) {
                     val pageOnRight = if (rightToLeft) startPage % 2 == 0 else startPage % 2 == 1
                     Row(modifier = modifier.fillMaxSize()) {
                         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {

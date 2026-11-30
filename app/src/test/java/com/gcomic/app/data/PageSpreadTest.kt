@@ -373,4 +373,68 @@ class PageSpreadTest {
         }
     }
 
+    /** 复刻 ReaderStage.turnPage 的整屏翻页换算：返回（目标屏, 目标屏内偏移, 目标起页） */
+    private fun fullTurn(
+        plan: SpreadPlan,
+        curScreen: Int,
+        offset: Int,
+        forward: Boolean
+    ): Triple<Int, Int, Int> {
+        val base = plan.startOf(curScreen) + plan.stickyOffset(curScreen, offset)
+        val step = plan.sizeFromSlot(curScreen, offset).coerceIn(1, plan.columns)
+        var target = base + if (forward) step else -step
+        target = target.coerceIn(0, plan.pageCount - 1)
+        val screen = plan.screenOf(target)
+        val desired = (target - plan.startOf(screen)).coerceIn(0, plan.columns - 1)
+        val shift = plan.stickyOffset(screen, desired)
+        return Triple(screen, shift, plan.startOf(screen) + shift)
+    }
+
+    @Test
+    fun fullScreenTurn_keepsAdjustedParityShift() {
+        // v2.5.23：侧边按钮把画面平移一页后（1-2 → 2-3，偏移 1），
+        // 随后点「下一页 / 上一页」必须沿用该偏移，奇偶顺位不被重置回 0
+        val plan = PageSpread.plan(pageCount = 12, columns = 2, stepPages = 2) { false }
+        // 屏 0 起页 0，偏移 1 → 实际起页 1（第二、三页）
+        assertEquals(1, plan.startOf(0) + plan.stickyOffset(0, 1))
+        val next = fullTurn(plan, 0, 1, forward = true)
+        assertEquals("下一页沿用偏移后应落到起页 3（第 4-5 页）", 3, next.third)
+        assertEquals(1, next.second)
+        // 同一屏上继续下一页，偏移仍保持
+        val next2 = fullTurn(plan, next.first, next.second, forward = true)
+        assertEquals(5, next2.third)
+        assertEquals(1, next2.second)
+        // 回退：上一页沿同样的偏移基准回到起页 3、再回到起页 1
+        val back = fullTurn(plan, next2.first, next2.second, forward = false)
+        assertEquals(3, back.third)
+        assertEquals(1, back.second)
+        val back2 = fullTurn(plan, back.first, back.second, forward = false)
+        assertEquals(1, back2.third)
+        assertEquals(1, back2.second)
+        // 未调整偏移时（偏移 0）仍按规划起页逐屏整页推进，行为不回退
+        val plain = fullTurn(plan, 0, 0, forward = true)
+        assertEquals(2, plain.third)
+        assertEquals(0, plain.second)
+    }
+
+    @Test
+    fun fullScreenTurn_dropsShiftOnSinglePageScreen() {
+        // 目标屏是横图独占屏 / 末页落单屏时没有左右顺位，偏移归一为 0，不把起页推过页尾
+        val withLandscape = PageSpread.plan(pageCount = 8, columns = 2, stepPages = 2) { it == 3 }
+        // 屏 1（起页 2）偏移 1 → 起页 3 是横图屏自身，偏移必须是 0
+        val landscapeScreen = withLandscape.screenOf(3)
+        assertEquals(0, withLandscape.stickyOffset(landscapeScreen, 1))
+        assertEquals(3, withLandscape.startOf(landscapeScreen) + withLandscape.stickyOffset(landscapeScreen, 1))
+        // 从横图屏整屏前翻得到的屏：偏移 0 起算，起页确为目标屏起页
+        val afterLandscape = fullTurn(withLandscape, landscapeScreen, 0, forward = true)
+        assertTrue(afterLandscape.third > 3)
+        // 末屏后移越界时偏移同样为 0
+        val odd = PageSpread.plan(pageCount = 7, columns = 2, stepPages = 2) { false }
+        val lastScreen = odd.screenCount - 1
+        assertEquals(0, odd.stickyOffset(lastScreen, 1))
+        val intoLast = fullTurn(odd, lastScreen - 1, 1, forward = true)
+        assertEquals(0, intoLast.second)
+        assertEquals(odd.startOf(intoLast.first), intoLast.third)
+    }
+
 }
