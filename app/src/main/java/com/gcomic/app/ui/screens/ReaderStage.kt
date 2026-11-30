@@ -105,6 +105,7 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -134,6 +135,12 @@ private const val CLOCK_TICK_MS = 60_000L
 
 /** 过渡页触发切章所需的最小划动距离 */
 private const val TRANSITION_SWIPE_DP = 56
+
+/**
+ * 点击翻页逻辑基准（turnAnchor）的最大允许偏离（页）。
+ * 基准与实际画面相差超过该值即视为过期（用户滑动、跳页、切章后残留），直接丢弃。
+ */
+private const val ANCHOR_MAX_DRIFT = 6
 
 /** 顶部时间显示的半透明底色（深浅背景均可读） */
 private val CLOCK_BG = Color.Black.copy(alpha = 0.42f)
@@ -301,6 +308,12 @@ fun ReaderStage(
     var spreadOffset by remember(pageCount, dualPage, stepPages, plan.signature()) {
         mutableIntStateOf(0)
     }
+    // v2.5.21：点击翻页的「逻辑基准页」。
+    // 翻页器 / 列表的位置在动画进行中是滞后的（currentPage、firstVisibleItemIndex 仍停在旧屏），
+    // 连点时若每次都读当前位置，第二次之后的点击会算出与上一次相同的目标页并被去重，
+    // 表现为「连点几次只翻一两次」。这里记住上一次点击已确定的逻辑页作为下一次的基准，
+    // 落定值与基准不一致（用户手势滑动、切章、跳转）时立即丢弃，避免沿用过期基准。
+    var turnAnchor by remember(pageCount, dualPage, stepPages) { mutableStateOf<Int?>(null) }
     // 页图解码完成后回传宽高（页下标、宽、高）：宽 > 高即横图，回填后由槽位规划让该页独占一屏。
     // 回填是异步的（首页可能先按纵向并排出现一帧），但页码 / 进度始终以规划后的起页为准。
     val pageSizeReporter: (Int, Int, Int) -> Unit = remember(pageCount, landscapePages) {
@@ -387,19 +400,30 @@ fun ReaderStage(
     if (continuous) {
         // 连续滚动：以首个可见页作为当前页，滚动即记录进度
         LaunchedEffect(listState, pageCount, headerCount) {
-            snapshotFlow { listState.firstVisibleItemIndex to listState.canScrollForward }
-                .collectLatest { (first, canScrollForward) ->
-                    // 停在章末时列表被夹到底部，首个可见项未必是最后一页，此时按最后一页记
-                    val page = if (!canScrollForward && first > headerCount) {
-                        pageCount - 1
-                    } else {
-                        (first - headerCount).coerceIn(0, pageCount - 1)
-                    }
-                    if (page != currentPage) {
-                        currentPage = page
-                        onPageChangedState(page)
-                    }
+            snapshotFlow {
+                Triple(
+                    listState.firstVisibleItemIndex,
+                    listState.canScrollForward,
+                    listState.isScrollInProgress
+                )
+            }.collectLatest { (first, canScrollForward, scrolling) ->
+                // 停在章末时列表被夹到底部，首个可见项未必是最后一页，此时按最后一页记
+                val page = if (!canScrollForward && first > headerCount) {
+                    pageCount - 1
+                } else {
+                    (first - headerCount).coerceIn(0, pageCount - 1)
                 }
+                if (page != currentPage) {
+                    currentPage = page
+                    onPageChangedState(page)
+                }
+                // 滚动停下且落点与点击基准不一致：说明画面被手势滑动或跳转改过，
+                // 立即丢弃基准，避免下一次点击从过期位置起算
+                val pendingAnchor = turnAnchor
+                if (!scrolling && pendingAnchor != null && pendingAnchor != page) {
+                    turnAnchor = null
+                }
+            }
         }
     } else {
         // 翻页落定：过渡页仅停留展示章节信息，不再自动切章（需用户点击或划动）；真实页记录进度
@@ -423,9 +447,14 @@ fun ReaderStage(
                         // 偏移只属于它记录的槽位，滑到别的槽位时一律按该槽起页落位，
                         // 否则相邻两屏的起页都会被推后一页，出现同一张页面在两侧重复
                         val slotOffset = plan.stickyOffset(screen, spreadOffset)
-                        currentPage = (plan.startOf(screen) + slotOffset)
+                        val landed = (plan.startOf(screen) + slotOffset)
                             .coerceIn(0, pageCount - 1)
-                        onPageChangedState(currentPage)
+                        currentPage = landed
+                        onPageChangedState(landed)
+                        // 落定即收尾：动画已把画面带到实际位置，基准使命完成；
+                        // 若落定页与基准不一致，说明这一次是手势滑动 / 跳转 / 切章，
+                        // 基准同样作废，避免下一次点击从过期位置起算
+                        if (turnAnchor != null) turnAnchor = null
                     }
                 }
             }
@@ -452,9 +481,14 @@ fun ReaderStage(
     // 连续滚动本身按页推进；到章首 / 章末越界时进入相邻章节。
     val stepSinglePage: (Int) -> Unit = { delta ->
         if (continuous) {
-            val target = currentPage + delta
+            // 连续滚动按页推进，基准同样优先取上一次步进确定的逻辑页
+            val base = turnAnchor?.takeIf { abs(it - currentPage) <= ANCHOR_MAX_DRIFT } ?: currentPage
+            val target = base + delta
             when {
-                target in 0 until pageCount -> goToPage(target)
+                target in 0 until pageCount -> {
+                    turnAnchor = target
+                    goToPage(target)
+                }
                 delta > 0 && hasNextChapter -> onNextChapter()
                 delta < 0 && hasPrevChapter -> onPrevChapter()
             }
@@ -462,9 +496,13 @@ fun ReaderStage(
             val slot = pagerState.currentPage
             // 当前槽位下标（过渡页夹到首 / 末槽）
             val currentScreen = (slot - 1).coerceIn(0, (plan.screenCount - 1).coerceAtLeast(0))
-            // 当前画面起页 = 该槽位规划起页 + 粘性单页偏移
+            // 当前画面起页 = 该槽位规划起页 + 粘性单页偏移；
+            // 连点侧边按钮 / 音量键时 pager 位置滞后，基准改取上一次步进已确定的逻辑页
             val shift = plan.stickyOffset(currentScreen, spreadOffset)
-            val currentStart = (plan.startOf(currentScreen) + shift).coerceIn(0, pageCount - 1)
+            val physicalStart = (plan.startOf(currentScreen) + shift)
+                .coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+            val currentStart = turnAnchor?.takeIf { abs(it - physicalStart) <= ANCHOR_MAX_DRIFT }
+                ?: physicalStart
             // v2.5.20：单页步进改为「真实页 ±1」再换算槽位与偏移。
             // 旧实现在屏首点上一页时目标页落到上一屏，命中「超出 0..columns-1」分支被静默忽略，
             // 表现为「上一页偶尔点了没反应」；现在越屏时直接接续到目标页所属槽位并带上对应偏移，
@@ -483,6 +521,7 @@ fun ReaderStage(
                     val targetShift = if (plan.sizeFrom(screenStart) <= 1) 0
                     else rawShift.coerceIn(0, (plan.columns - 1).coerceAtLeast(0))
                     spreadOffset = targetShift
+                    turnAnchor = targetPage
                     currentPage = targetPage
                     onPageChangedState(targetPage)
                     val targetSlot = targetScreen + 1
@@ -534,13 +573,17 @@ fun ReaderStage(
         val turnPage: (Boolean) -> Unit = { forward ->
             if (continuous) {
                 // 连续滚动：按页跳转，越界时进入相邻章。
-                // 基准取「当前实际可见的首页」：落定回调滞后时 currentPage 可能还停在上一页，
-                // 直接拿它加 delta 会把「上一页」算成当前页，看起来像点了没反应
-                val anchor = listState.firstVisibleItemIndex - headerCount
-                val base = if (anchor in 0 until pageCount) anchor else currentPage
+                // 基准优先取「上一次点击已确定的逻辑页」：滚动位置在动画中滞后，
+                // 连点时直接读它会把「上一页」反复算成同一页，看起来像点了没反应
+                val visible = listState.firstVisibleItemIndex - headerCount
+                val physical = if (visible in 0 until pageCount) visible else currentPage
+                val base = turnAnchor?.takeIf { abs(it - physical) <= ANCHOR_MAX_DRIFT } ?: physical
                 val target = base + if (forward) 1 else -1
                 when {
-                    target in 0 until pageCount -> goToPage(target)
+                    target in 0 until pageCount -> {
+                        turnAnchor = target
+                        goToPage(target)
+                    }
                     forward && hasNextChapter -> onNextChapter()
                     !forward && hasPrevChapter -> onPrevChapter()
                 }
@@ -548,19 +591,25 @@ fun ReaderStage(
                 val curSlot = pagerState.currentPage.coerceIn(0, (totalSlots - 1).coerceAtLeast(0))
                 val curScreen = (curSlot - 1).coerceIn(0, (plan.screenCount - 1).coerceAtLeast(0))
                 val shift = plan.stickyOffset(curScreen, spreadOffset)
-                val curStart = plan.startOf(curScreen) + shift
+                val physicalStart = (plan.startOf(curScreen) + shift)
+                    .coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                // v2.5.21：连点时 pagerState.currentPage 仍停在旧槽，基准改取上一次点击
+                // 已确定的逻辑页，逐次累加才不会丢点；偏离过大（滑动 / 切章）则丢弃
+                val base = turnAnchor?.takeIf { abs(it - physicalStart) <= ANCHOR_MAX_DRIFT }
+                    ?: physicalStart
                 // v2.5.20：整屏翻页以「真实起页」为准——上一页必定落到起页更小的最近一屏，
                 // 下一页必定落到起页更大的最近一屏。旧实现只把槽位 ±1，双页幅面下相邻槽位的
                 // 起页可能与当前起页相同（画面停在原地），这就是「上一页点了没反应」的来源
                 val targetScreen = if (forward) {
-                    ((curScreen + 1)..(plan.screenCount - 1)).firstOrNull { plan.startOf(it) > curStart }
+                    (0 until plan.screenCount).firstOrNull { plan.startOf(it) > base }
                 } else {
-                    ((curScreen - 1) downTo 0).firstOrNull { plan.startOf(it) < curStart }
+                    ((plan.screenCount - 1) downTo 0).firstOrNull { plan.startOf(it) < base }
                 }
                 if (targetScreen != null) {
                     // 落位后按该屏规划起页排版：单页偏移清零，起页与规划完全对齐
                     spreadOffset = 0
                     val targetStart = plan.startOf(targetScreen).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                    turnAnchor = targetStart
                     currentPage = targetStart
                     onPageChangedState(targetStart)
                     val targetSlot = targetScreen + 1
@@ -1033,6 +1082,8 @@ fun ReaderStage(
                     Slider(
                         value = (currentPage + 1).toFloat(),
                         onValueChange = { value ->
+                            // 用户直接拖进度条跳页：作废点击基准，避免下一次点击从旧位置起算
+                            turnAnchor = null
                             goToPage(value.roundToInt() - 1)
                         },
                         valueRange = 1f..pageCount.toFloat(),
