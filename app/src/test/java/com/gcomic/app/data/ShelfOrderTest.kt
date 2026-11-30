@@ -219,4 +219,75 @@ class ShelfOrderTest {
         val order = listOf("a", "b")
         assertEquals(order, ShelfOrder.withoutKeys(order, listOf("z")))
     }
+
+    @Test
+    fun mergeHold_keepsPinnedOrderThenAppendsRemaining() {
+        // 位置锁定顺序优先沿用「因更新置顶」的先后，未登记的按传入顺序补在其后并去重
+        assertEquals(
+            listOf("a", "b", "c"),
+            ShelfOrder.mergeHold(
+                pinned = listOf("a", "b", "x"),
+                hold = listOf("c"),
+                keys = listOf("a", "b", "c", "a")
+            )
+        )
+    }
+
+    @Test
+    fun mergeHold_emptyTargetsKeepsExistingHold() {
+        val hold = listOf("a")
+        assertEquals(hold, ShelfOrder.mergeHold(emptyList(), hold, emptyList()))
+    }
+
+    @Test
+    fun orderOnline_holdKeepsClearedComicInPlace() {
+        // 清除更新状态：封面角标消失（updated 变空），但书必须停在与「有更新」时完全一致的位置
+        val base = listOf("a", "b", "c", "d")
+        val before = ShelfOrder.orderOnline(
+            pinned = listOf("c"),
+            updated = setOf("c"),
+            base = base
+        ) { it }.concat()
+        assertEquals(listOf("c", "a", "b", "d"), before)
+
+        val after = ShelfOrder.orderOnline(
+            pinned = listOf("c"),
+            updated = emptySet(),
+            base = base,
+            hold = listOf("c")
+        ) { it }.concat()
+        assertEquals("清除更新标识后书架位置不得变化", before, after)
+    }
+
+    @Test
+    fun orderOnline_withoutHoldClearedComicMovesBack() {
+        // 反证：没有位置锁定时，清掉更新状态会把书从第一层挪回原位（旧行为）
+        val after = ShelfOrder.orderOnline(
+            pinned = listOf("c"),
+            updated = emptySet(),
+            base = listOf("a", "b", "c", "d")
+        ) { it }.concat()
+        assertEquals(listOf("a", "b", "c", "d"), after)
+    }
+
+    @Test
+    fun orderOnline_holdKeepsRecentlyUpdatedEntry() {
+        // 「最近更新」两本都被清掉标识后，两本的相对先后同样不得改变
+        val base = listOf("a", "b", "c", "d", "e")
+        val before = ShelfOrder.orderOnline(
+            pinned = listOf("d", "b"),
+            updated = setOf("b", "d"),
+            base = base
+        ) { it }.concat()
+        assertEquals(listOf("d", "b", "a", "c", "e"), before)
+
+        val after = ShelfOrder.orderOnline(
+            pinned = listOf("d", "b"),
+            updated = emptySet(),
+            base = base,
+            hold = listOf("d", "b")
+        ) { it }.concat()
+        assertEquals("最近更新的顺序与项目都不得变化", before, after)
+    }
+
 }

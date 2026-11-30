@@ -109,7 +109,9 @@ object UpdateChecker {
         if (key !in updatedKeys) return
         updatedKeys = updatedKeys - key
         persist()
-        // 「刚刚取消有更新状态」也是书架第二层的一类操作：打点记录时间，使该书按时间排在其余收藏中
+        // v2.5.20：只摘掉封面上的「有更新」标识——位置锁定保证这本书仍停在书架原位，
+        // 打点记录让它按「刚刚操作过」参与第二层排序，不会回弹到手动排序的原始位置
+        ShelfOrder.holdPosition(context, listOf(key))
         ShelfOrder.markOp(context, key)
     }
 
@@ -120,10 +122,15 @@ object UpdateChecker {
      */
     fun clearAllUpdates(context: Context): Int {
         ensureLoaded(context)
-        val count = updatedKeys.size
+        val cleared = updatedKeys
+        val count = cleared.size
+        if (count == 0) return 0
+        // v2.5.20：仅清除书籍封面上的「有更新」标识。
+        //   - 不删除「最近更新」中的记录：updateTimes 原样保留；
+        //   - 不改变书架排列位置：这批书登记为位置锁定，继续占据第一层原位。
         updatedKeys = emptySet()
-        updateTimes = emptyMap()
         persist()
+        ShelfOrder.holdPosition(context, cleared)
         return count
     }
 

@@ -508,7 +508,9 @@ fun BookshelfScreen(
         pinned = ShelfOrder.onlinePinned,
         updated = updatedKeys,
         base = baseFavorites,
-        lastOps = lastOps
+        lastOps = lastOps,
+        // v2.5.20：已清更新标识但仍需留在原位的收藏，位置与「有更新」时完全一致
+        hold = ShelfOrder.onlineHold
     ) { it.key }.concat()
     // 「最近更新」：按检查到更新的时间倒序，条数与「最近阅读条数」设置一致
     val updateTimes = UpdateChecker.updateTimes
@@ -975,7 +977,7 @@ var groupTick by remember { mutableStateOf(0) }
                                     val cleared = UpdateChecker.clearAllUpdates(context)
                                     Toast.makeText(
                                         context,
-                                        if (cleared > 0) "已清除 $cleared 本书的更新状态"
+                                        if (cleared > 0) "已清除 $cleared 本书封面上的更新标识（位置与最近更新均未改变）"
                                         else "当前没有书籍处于有更新状态",
                                         Toast.LENGTH_SHORT
                                     ).show()

@@ -19,6 +19,7 @@ object ShelfOrder {
     private const val KEY_ONLINE = "online_order"
     private const val KEY_ONLINE_PINNED = "online_pinned"
     private const val KEY_ONLINE_LAST_OPS = "online_last_ops"
+    private const val KEY_ONLINE_HOLD = "online_hold"
 
     /** 因更新置顶的条目最多保留多少条，防止长期累积把列表撑大 */
     private const val MAX_PINNED = 200
@@ -54,6 +55,15 @@ object ShelfOrder {
      * 取消收藏时由 `Favorites` 调 [clearOps] 一并剔除，避免重新收藏后带着旧时间戳跳到前面。
      */
     var onlineLastOps by mutableStateOf<Map<String, Long>>(emptyMap())
+
+    /**
+     * 位置锁定（v2.5.20）：已经清掉「有更新」标识、但必须继续留在书架原位的收藏。
+     *
+     * 「清除更新状态」只作用于封面角标：这些书不再显示更新标记，但仍在第一层占着原来的位置，
+     * 「最近更新」里的记录也不会被删除，书架不会出现条目跳动。
+     * 手动排序、取消收藏、重置置顶时一并解除，避免旧的锁定位置与新顺序打架。
+     */
+    var onlineHold by mutableStateOf<List<String>>(emptyList())
         private set
 
     fun ensureLoaded(context: Context) {
@@ -63,6 +73,7 @@ object ShelfOrder {
         onlineOrder = decode(sp.getString(KEY_ONLINE, null))
         onlinePinned = decode(sp.getString(KEY_ONLINE_PINNED, null))
         onlineLastOps = decodeOps(sp.getString(KEY_ONLINE_LAST_OPS, null))
+        onlineHold = decode(sp.getString(KEY_ONLINE_HOLD, null))
         prefs = sp
     }
 
@@ -85,6 +96,8 @@ object ShelfOrder {
      */
     fun unpinOnline(context: Context, comicKeys: Collection<String>) {
         ensureLoaded(context)
+        // 取消收藏后位置锁定失去意义，一并解除
+        releaseHold(context, comicKeys)
         val kept = withoutKeys(onlinePinned, comicKeys)
         if (kept == onlinePinned) return
         onlinePinned = kept
@@ -94,6 +107,7 @@ object ShelfOrder {
     /** 清空「因更新置顶」列表（用户手动排序保存顺序时调用，避免与手动顺序冲突） */
     fun clearOnlinePinned(context: Context) {
         ensureLoaded(context)
+        clearHold()
         if (onlinePinned.isEmpty()) return
         onlinePinned = emptyList()
         prefs?.edit()?.putString(KEY_ONLINE_PINNED, JSONArray().toString())?.apply()
@@ -154,6 +168,8 @@ object ShelfOrder {
 
     fun saveOnlineOrder(context: Context, keys: List<String>) {
         ensureLoaded(context)
+        // 用户手动排序后位置由用户自己决定，旧的位置锁定随即失效
+        clearHold()
         onlineOrder = keys
         prefs?.edit()?.putString(KEY_ONLINE, JSONArray(keys).toString())?.apply()
     }
@@ -194,6 +210,46 @@ object ShelfOrder {
     }
 
     /**
+     * 位置锁定：把 [keys] 登记为「已清掉更新标识但仍留在原位」的收藏（v2.5.20）。
+     *
+     * 顺序优先沿用因更新置顶的顺序，保证书架里的先后完全不变；
+     * 「清除更新状态」只摘掉封面角标，不移动位置、不删除「最近更新」记录。
+     */
+    fun holdPosition(context: Context, keys: Collection<String>) {
+        ensureLoaded(context)
+        val next = mergeHold(onlinePinned, onlineHold, keys)
+        if (next == onlineHold) return
+        onlineHold = next
+        prefs?.edit()?.putString(KEY_ONLINE_HOLD, JSONArray(next).toString())?.apply()
+    }
+
+    /** 解除位置锁定（取消收藏、手动排序、重置置顶时调用） */
+    fun releaseHold(context: Context, keys: Collection<String>) {
+        ensureLoaded(context)
+        val kept = withoutKeys(onlineHold, keys)
+        if (kept == onlineHold) return
+        onlineHold = kept
+        prefs?.edit()?.putString(KEY_ONLINE_HOLD, JSONArray(kept).toString())?.apply()
+    }
+
+    /** 清空全部位置锁定 */
+    private fun clearHold() {
+        if (onlineHold.isEmpty()) return
+        onlineHold = emptyList()
+        prefs?.edit()?.putString(KEY_ONLINE_HOLD, JSONArray().toString())?.apply()
+    }
+
+    /** 合并位置锁定列表：优先沿用 [pinned] 的顺序，未登记的按既有顺序补在其后（纯函数，便于单元测试） */
+    fun mergeHold(pinned: List<String>, hold: List<String>, keys: Collection<String>): List<String> {
+        val targets = (hold + keys.filter { it.isNotBlank() }).filter { it.isNotBlank() }.distinct()
+        if (targets.isEmpty()) return hold
+        val targetSet = targets.toSet()
+        val inPinned = pinned.filter { it in targetSet }
+        val others = targets.filter { it !in inPinned }
+        return (inPinned + others).take(MAX_PINNED)
+    }
+
+    /**
      * 在线收藏两层排序（纯函数，便于单元测试），1.4.5 规则：
      *
      * - **第一层**：当前仍处于「更新」状态的收藏，按 [pinned]（因更新置顶列表）先后顺序，
@@ -216,22 +272,24 @@ object ShelfOrder {
         updated: Collection<String>,
         base: List<T>,
         lastOps: Map<String, Long> = emptyMap(),
+        hold: List<String> = emptyList(),
         keyOf: (T) -> String
     ): OnlineOrder<T> {
         if (base.isEmpty()) return OnlineOrder(emptyList(), emptyList())
         val pinOrder = pinned.filter { it.isNotBlank() }.distinct()
         val updatedSet = updated.toHashSet()
+        // v2.5.20：位置锁定的书与「有更新」同属第一层——清除更新状态只摘掉封面角标，
+        // 不把书从原位挪走，也不从「最近更新」里删掉，书架排列位置保持不变
+        val frontSet = if (hold.isEmpty()) updatedSet else updatedSet + hold.toSet()
         val byKey = HashMap<String, T>(base.size)
         base.forEach { comic -> byKey.putIfAbsent(keyOf(comic), comic) }
 
-        // ① 仍有更新：置顶列表顺序优先，置顶列表外的按原顺序补在其后
-        val updatingPinned = pinOrder.mapNotNull { byKey[it] }.filter { keyOf(it) in updatedSet }
+        val updatingPinned = pinOrder.mapNotNull { byKey[it] }.filter { keyOf(it) in frontSet }
         val updatingPinnedKeys = updatingPinned.mapTo(HashSet()) { keyOf(it) }
-        val updatingRest = base.filter { keyOf(it) in updatedSet && keyOf(it) !in updatingPinnedKeys }
+        val updatingRest = base.filter { keyOf(it) in frontSet && keyOf(it) !in updatingPinnedKeys }
         val updating = updatingPinned + updatingRest
         val updatingKeys = updating.mapTo(HashSet()) { keyOf(it) }
 
-        // ② 其余收藏：三类操作同等级，按最后一次操作时间倒序；无时间戳的按原顺序补在最后
         val remaining = base.filter { keyOf(it) !in updatingKeys }
         val withOps = remaining.filter { lastOps[keyOf(it)] != null }
             .sortedByDescending { lastOps[keyOf(it)] ?: Long.MIN_VALUE }

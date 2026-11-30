@@ -465,48 +465,29 @@ fun ReaderStage(
             // 当前画面起页 = 该槽位规划起页 + 粘性单页偏移
             val shift = plan.stickyOffset(currentScreen, spreadOffset)
             val currentStart = (plan.startOf(currentScreen) + shift).coerceIn(0, pageCount - 1)
+            // v2.5.20：单页步进改为「真实页 ±1」再换算槽位与偏移。
+            // 旧实现在屏首点上一页时目标页落到上一屏，命中「超出 0..columns-1」分支被静默忽略，
+            // 表现为「上一页偶尔点了没反应」；现在越屏时直接接续到目标页所属槽位并带上对应偏移，
+            // 保证每次点击都确实移动一页。
+            val targetPage = currentStart + delta
             when {
-                // 已停在过渡页（章首 / 章末）：继续按方向直接切章
-                delta > 0 && slot >= totalSlots - 1 && hasNextChapter -> onNextChapter()
-                delta < 0 && slot <= 0 && hasPrevChapter -> onPrevChapter()
-                slot <= 0 || slot >= totalSlots - 1 -> Unit
+                targetPage < 0 -> if (hasPrevChapter) onPrevChapter() else Unit
+                targetPage >= pageCount -> if (hasNextChapter) onNextChapter() else Unit
+                targetPage == currentStart -> Unit
                 else -> {
-                    // v2.5.0：单页步进后左右顺位整体翻转并**保持**。
-                    // 未偏移时（左奇右偶）先在同一屏内平移一页，翻转为「左偶右奇」；
-                    // 已偏移时（左偶右奇）继续按翻转后的顺位整屏推进，顺位不再回退。
-                    if (shift == 0) {
-                        val targetStart = currentStart + delta
-                        when {
-                            targetStart < 0 ->
-                                if (hasPrevChapter) onPrevChapter() else Unit
-                            targetStart >= pageCount ->
-                                if (hasNextChapter) onNextChapter() else Unit
-                            targetStart - plan.startOf(currentScreen) !in 0..(plan.columns - 1) ->
-                                Unit
-                            else -> {
-                                spreadOffset = targetStart - plan.startOf(currentScreen)
-                                currentPage = targetStart
-                                onPageChangedState(targetStart)
-                            }
-                        }
-                    } else {
-                        // 已处于翻转顺位：移动到相邻槽位并沿用同一偏移（左偶右奇保持不变）
-                        val targetScreen = currentScreen + if (delta > 0) 1 else -1
-                        if (targetScreen < 0) {
-                            if (hasPrevChapter) onPrevChapter() else Unit
-                        } else if (targetScreen > plan.screenCount - 1) {
-                            if (hasNextChapter) onNextChapter() else Unit
-                        } else {
-                            val targetStart = plan.startOf(targetScreen) + shift
-                            if (targetStart < 0 || targetStart >= pageCount) {
-                                if (hasNextChapter) onNextChapter() else Unit
-                            } else {
-                                spreadOffset = shift
-                                currentPage = targetStart
-                                onPageChangedState(targetStart)
-                                scope.launch { pagerState.animateScrollToPage(targetScreen + 1) }
-                            }
-                        }
+                    val targetScreen = plan.screenOf(targetPage)
+                        .coerceIn(0, (plan.screenCount - 1).coerceAtLeast(0))
+                    val screenStart = plan.startOf(targetScreen)
+                    val rawShift = targetPage - screenStart
+                    // 独占屏（横图 / 整屏单页排版）没有左右顺位，偏移固定 0
+                    val targetShift = if (plan.sizeFrom(screenStart) <= 1) 0
+                    else rawShift.coerceIn(0, (plan.columns - 1).coerceAtLeast(0))
+                    spreadOffset = targetShift
+                    currentPage = targetPage
+                    onPageChangedState(targetPage)
+                    val targetSlot = targetScreen + 1
+                    if (targetSlot != pagerState.currentPage) {
+                        scope.launch { pagerState.animateScrollToPage(targetSlot) }
                     }
                 }
             }
@@ -552,23 +533,42 @@ fun ReaderStage(
         // 翻页动作（自定义布局的区域点击与默认左右点击区共用）
         val turnPage: (Boolean) -> Unit = { forward ->
             if (continuous) {
-                // 连续滚动：按页跳转，越界时进入相邻章
-                val target = currentPage + if (forward) 1 else -1
+                // 连续滚动：按页跳转，越界时进入相邻章。
+                // 基准取「当前实际可见的首页」：落定回调滞后时 currentPage 可能还停在上一页，
+                // 直接拿它加 delta 会把「上一页」算成当前页，看起来像点了没反应
+                val anchor = listState.firstVisibleItemIndex - headerCount
+                val base = if (anchor in 0 until pageCount) anchor else currentPage
+                val target = base + if (forward) 1 else -1
                 when {
                     target in 0 until pageCount -> goToPage(target)
                     forward && hasNextChapter -> onNextChapter()
                     !forward && hasPrevChapter -> onPrevChapter()
                 }
             } else {
-                val current = pagerState.currentPage
-                val target = (current + if (forward) 1 else -1)
-                    .coerceIn(0, totalSlots - 1)
-                when {
-                    target != current ->
-                        scope.launch { pagerState.animateScrollToPage(target) }
-                    // 已停在过渡页：继续点击前进方向可直接切章，无需等待停留结束
-                    forward && current == totalSlots - 1 && hasNextChapter -> onNextChapter()
-                    !forward && current == 0 && hasPrevChapter -> onPrevChapter()
+                val curSlot = pagerState.currentPage.coerceIn(0, (totalSlots - 1).coerceAtLeast(0))
+                val curScreen = (curSlot - 1).coerceIn(0, (plan.screenCount - 1).coerceAtLeast(0))
+                val shift = plan.stickyOffset(curScreen, spreadOffset)
+                val curStart = plan.startOf(curScreen) + shift
+                // v2.5.20：整屏翻页以「真实起页」为准——上一页必定落到起页更小的最近一屏，
+                // 下一页必定落到起页更大的最近一屏。旧实现只把槽位 ±1，双页幅面下相邻槽位的
+                // 起页可能与当前起页相同（画面停在原地），这就是「上一页点了没反应」的来源
+                val targetScreen = if (forward) {
+                    ((curScreen + 1)..(plan.screenCount - 1)).firstOrNull { plan.startOf(it) > curStart }
+                } else {
+                    ((curScreen - 1) downTo 0).firstOrNull { plan.startOf(it) < curStart }
+                }
+                if (targetScreen != null) {
+                    // 落位后按该屏规划起页排版：单页偏移清零，起页与规划完全对齐
+                    spreadOffset = 0
+                    val targetStart = plan.startOf(targetScreen).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                    currentPage = targetStart
+                    onPageChangedState(targetStart)
+                    val targetSlot = targetScreen + 1
+                    if (targetSlot != curSlot) scope.launch { pagerState.animateScrollToPage(targetSlot) }
+                } else if (forward && hasNextChapter) {
+                    onNextChapter()
+                } else if (!forward && hasPrevChapter) {
+                    onPrevChapter()
                 }
             }
         }
@@ -1198,26 +1198,10 @@ private fun SlotContent(
             // 本屏并排页数：横图起页 / 整屏单页排版为 1；两张纵向页并排为 2
             val columns = plan.sizeFromSlot(slot - 1, slotOffset)
             if (columns <= 1) {
-                // 双页排版下只剩一张竖向页（相邻页是横图、或该页属下一屏）时，
-                // 这张竖向页只占半屏，另一半留空，保持双页阅读的版面基准；
-                // 横图（比例本来就是宽的）与整屏单页排版仍铺满整屏
-                val lonePortrait = plan.columns >= 2 && !plan.isLandscapePage(startPage)
-                if (lonePortrait) {
-                    Row(modifier = modifier.fillMaxSize()) {
-                        if (rightToLeft) {
-                            Box(modifier = Modifier.weight(1f).fillMaxHeight())
-                        }
-                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            pageContent(startPage, contentColor, false)
-                        }
-                        if (!rightToLeft) {
-                            Box(modifier = Modifier.weight(1f).fillMaxHeight())
-                        }
-                    }
-                } else {
-                    // 单页铺满：一屏只铺一页（整屏单页排版，或该屏起页是横图）
-                    pageContent(startPage, contentColor, false)
-                }
+                // v2.5.20：本屏只有一页（横图独占屏、双页幅面下相邻页是横图，或整屏单页排版）
+                // 一律整屏渲染：按可用宽高等比适配并居中，不再只占半屏、
+                // 也不再被挤到「下一页」那一侧，后续并排屏的版面因此保持对齐
+                pageContent(startPage, contentColor, false)
             } else {
                 // 双页：一屏并排两页，两页之间用细分割线隔开；从右往左阅读时先读页排在右侧。
                 // 页序统一由 plan.pagesOfSlot 计算（同一 page 只会出现一次，两栏不可能重复同一页）

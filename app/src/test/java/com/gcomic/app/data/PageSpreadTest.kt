@@ -261,4 +261,45 @@ class PageSpreadTest {
         val empty = PageSpread.plan(pageCount = 0, columns = 2, stepPages = 2) { false }
         assertTrue(empty.pagesOfSlot(0, 1, 0, rightToLeft = false).isEmpty())
     }
+
+    @Test
+    fun plan_adjacentScreenStartStrictlyIncreases() {
+        // v2.5.20：阅读页「上一页」按起页严格变小搜索目标屏。
+        // 规划必须保证相邻屏起页严格递增——若两屏起页相同，翻上一页会停在原地（点了没反应）
+        val landscape = setOf(3, 7)
+        val plan = PageSpread.plan(pageCount = 10, columns = 2, stepPages = 2) { it in landscape }
+        for (screen in 1 until plan.screenCount) {
+            assertTrue(
+                "第 ${screen} 屏起页必须大于前一屏",
+                plan.startOf(screen - 1) < plan.startOf(screen)
+            )
+        }
+    }
+
+    @Test
+    fun plan_pageRollbackAlwaysFindsEarlierScreen() {
+        // 任何一页（非首页）都能回退到起页更小的屏，保证「上一页」不会丢点击
+        val landscape = setOf(3, 7)
+        val plan = PageSpread.plan(pageCount = 10, columns = 2, stepPages = 2) { it in landscape }
+        for (page in 1 until 10) {
+            val cur = plan.screenOf(page)
+            // 屏首页自身就在屏内回退（偏移左移），只有跨屏回退才需要更早的屏
+            if (plan.startOf(cur) == 0) continue
+            val prev = ((cur - 1) downTo 0).firstOrNull { plan.startOf(it) < plan.startOf(cur) }
+            assertTrue("第 $page 页应能回退到更早的屏", prev != null)
+        }
+    }
+
+    @Test
+    fun sizeFrom_verticalPageBesideLandscapeIsSingleScreen() {
+        // 竖图落单屏（相邻页是横图）时 sizeFrom 返回 1，阅读页据此整屏渲染且偏移归零
+        val plan = PageSpread.plan(pageCount = 6, columns = 2, stepPages = 2) { it == 2 }
+        assertEquals(1, plan.sizeFrom(1))
+        assertEquals(0, plan.screenOf(1))
+        assertEquals(0, plan.stickyOffset(0, 0))
+        // 独占屏（横图本身）同样只能给出 0 偏移，避免图像被挤到一侧
+        assertEquals(1, plan.sizeFrom(2))
+        assertEquals(0, plan.stickyOffset(1, 0))
+    }
+
 }
