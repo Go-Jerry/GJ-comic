@@ -7,6 +7,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import android.view.View
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInHorizontally
@@ -74,6 +75,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.platform.LocalConfiguration
@@ -189,6 +191,52 @@ fun ReaderStage(
      * 以及「图片解码完成后回传宽高」的回调（参数为页下标、宽、高）。
      * 宽高回调是横向页面自动识别的唯一数据来源，未回调的页一律按纵向排版。
      */
+    pageContent: @Composable (Int, Color, Boolean, (Int, Int, Int) -> Unit) -> Unit,
+    /**
+     * v2.5.24：章节标识。跨章切换时只有该 key 之下的内容层被重建，
+     * 窗口与沉浸式容器（ReaderImmersiveBars / AndroidComposeView）保持不动，
+     * 避免整棵阅读页卸载重建期间系统重新显示状态栏造成闪烁。
+     */
+    chapterKey: Any? = null
+) {
+    key(chapterKey) {
+        ReaderStageBody(
+            pages = pages,
+            initialPage = initialPage,
+            chapterTitle = chapterTitle,
+            prevChapterTitle = prevChapterTitle,
+            nextChapterTitle = nextChapterTitle,
+            hasPrevChapter = hasPrevChapter,
+            hasNextChapter = hasNextChapter,
+            onPrevChapter = onPrevChapter,
+            onNextChapter = onNextChapter,
+            onPageChanged = onPageChanged,
+            onBack = onBack,
+            chapters = chapters,
+            currentChapterIndex = currentChapterIndex,
+            onSelectChapter = onSelectChapter,
+            pageContent = pageContent
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReaderStageBody(
+    pages: List<String>,
+    initialPage: Int,
+    chapterTitle: String,
+    prevChapterTitle: String? = null,
+    nextChapterTitle: String? = null,
+    hasPrevChapter: Boolean,
+    hasNextChapter: Boolean,
+    onPrevChapter: () -> Unit,
+    onNextChapter: () -> Unit,
+    onPageChanged: (Int) -> Unit,
+    onBack: () -> Unit,
+    chapters: List<String> = emptyList(),
+    currentChapterIndex: Int = 0,
+    onSelectChapter: (Int) -> Unit = {},
     pageContent: @Composable (Int, Color, Boolean, (Int, Int, Int) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
@@ -228,25 +276,11 @@ fun ReaderStage(
         onDispose { }
     }
 
-    // 阅读亮度
-    // v2.5.24：跨章重建时旧实例不再恢复亮度/清屏常亮标志。
-    // 这两步都会改写 window 属性（setAttributes / clearFlags），WindowManager 会重新布局窗口，
-    // 系统借此重新评估系统栏可见性，真机上表现为「跨章瞬间顶部状态栏闪一下」。
-    // 恢复动作统一交给稳定的阅读页容器 ReaderImmersiveBars()，只在真正退出阅读页时执行。
-    DisposableEffect(followSystemBrightness, brightness) {
-        applyStageBrightness(activity, followSystemBrightness, brightness)
-        onDispose { }
-    }
-    // 屏幕常亮
-    DisposableEffect(keepScreenOn) {
-        val window = activity?.window
-        if (keepScreenOn) {
-            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-        onDispose { }
-    }
+    // 阅读亮度 / 屏幕常亮
+    // v2.5.24：这两个副作用直接改写 window 属性（screenBrightness 的 setAttributes、KEEP_SCREEN_ON 的
+    // add/clearFlags），每次执行 WindowManager 都会重新布局窗口，系统借此重新评估系统栏可见性。
+    // 它们若留在本组件内，跨章重建时新实例会再执行一遍，真机上就是「跨章瞬间状态栏闪一帧再淡出」。
+    // 因此统一上提到章节 key 之外的稳定容器 ReaderImmersiveBars()，跨章期间不再触碰 window 属性。
 
     if (pages.isEmpty()) {
         Box(
@@ -1760,19 +1794,81 @@ fun ReaderImmersiveBars(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val view = LocalView.current
     val activity = remember(context) { context.findReaderActivity() }
-    DisposableEffect(activity, view) {
+    // v2.5.24：亮度与屏幕常亮由本容器统一维护（容器在章节 key 之外，跨章不会重建、不会重复改写 window 属性）
+    val followSystemBrightness = ReaderSettingsStore.followSystemBrightness
+    val brightness = ReaderSettingsStore.brightness
+    val keepScreenOn = ReaderSettingsStore.keepScreenOn
+    DisposableEffect(activity, view, followSystemBrightness, brightness, keepScreenOn) {
         val window = activity?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        // v2.5.24：除 InsetsController 外，再补一层窗口级 legacy 全屏标志（挂在 decorView 上）。
+        // InsetsController.hide 是视图层的一次性请求，跨章时整棵 ReaderStage 被 key 卸载重建，
+        // 重建窗口期内窗口内容被清空，ViewRootImpl 重新布局时会把系统栏可见性重新评估，
+        // 真机上表现为状态栏出现并按约 0.3s 淡出。decorView 的 systemUiVisibility 不随子组件重建丢失，
+        // 并且在每次 layout 后重新应用一次，可覆盖跨章重建的窗口期。
+        val decor = window?.decorView
+        val appliedFlags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_FULLSCREEN
+        val layoutListener = View.OnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            if (v.systemUiVisibility != appliedFlags) v.systemUiVisibility = appliedFlags
+        }
+        decor?.let {
+            it.systemUiVisibility = appliedFlags
+            it.addOnLayoutChangeListener(layoutListener)
+        }
+        // 亮度与常亮也在这里统一应用：它们会改写 window 属性，留在 ReaderStage 里会随跨章重建重复执行
+        if (keepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        applyStageBrightness(activity, followSystemBrightness, brightness)
         controller?.hide(WindowInsetsCompat.Type.statusBars())
         controller?.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         onDispose {
             // 只有退出阅读页时才恢复状态栏；跨章重建不会走到这里
+            decor?.removeOnLayoutChangeListener(layoutListener)
+            decor?.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
             controller?.show(WindowInsetsCompat.Type.statusBars())
             // 亮度与屏幕常亮同样在这里才恢复，避免跨章重建时改写 window 属性触发状态栏重新显示
             applyStageBrightness(activity, true, 1f)
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
-    content()
+    ReaderStatusBarGuard {
+        content()
+    }
+}
+
+/**
+ * v2.5.24：阅读页根容器，任何触摸（点击翻页 / 滑动翻页）后立即再次隐藏状态栏。
+ *
+ * 真机上系统会在每次触摸后重新显示一次状态栏并以约 0.3s 淡出，阅读页里表现为「翻页瞬间顶部闪一下」，
+ * 跨章切换（由触摸触发）时最明显。这里在指针事件的 Initial 阶段旁路监听（不消费事件，不影响翻页手势），
+ * 在系统绘制之前再次请求隐藏，避免状态栏被画出来。
+ */
+@Composable
+private fun ReaderStatusBarGuard(content: @Composable () -> Unit) {
+    val view = LocalView.current
+    val context = LocalContext.current
+    val activity = remember(context) { context.findReaderActivity() }
+    val window = activity?.window
+    val controller = remember(window, view) { window?.let { WindowCompat.getInsetsController(it, view) } }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(controller) {
+                val c = controller ?: return@pointerInput
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                        c.hide(WindowInsetsCompat.Type.statusBars())
+                    }
+                }
+            }
+    ) {
+        content()
+    }
 }

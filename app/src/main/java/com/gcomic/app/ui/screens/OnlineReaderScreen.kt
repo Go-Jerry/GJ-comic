@@ -304,60 +304,59 @@ private fun OnlineReaderContent(
             )
 
             else -> ReaderImmersiveBars {
-                key(current.uuid) {
-                    ReaderStage(
-                        pages = pages,
-                        initialPage = pendingPage,
-                        chapterTitle = current.name,
-                        prevChapterTitle = chapters.getOrNull(index - 1)?.name,
-                        nextChapterTitle = chapters.getOrNull(index + 1)?.name,
-                        hasPrevChapter = index > 0,
-                        hasNextChapter = index < chapters.lastIndex,
-                        onPrevChapter = {
-                            if (index > 0) {
-                                index -= 1
-                                pendingPage = -1
-                            }
-                        },
-                        onNextChapter = {
-                            if (index < chapters.lastIndex) {
-                                index += 1
-                                pendingPage = 0
-                            }
-                        },
-                        onPageChanged = { page ->
-                            ReadingProgress.saveOnline(
-                                context = context,
-                                sourceId = comic.sourceId,
-                                pathWord = comic.pathWord,
-                                title = comic.title,
-                                cover = comic.cover,
-                                chapterUuid = current.uuid,
-                                chapterTitle = current.name,
-                                page = page
-                            )
-                        },
-                        onBack = backToDetail,
-                        chapters = chapters.map { it.name },
-                        currentChapterIndex = index,
-                        onSelectChapter = { target ->
-                            if (target != index && target in chapters.indices) {
-                                index = target
-                                pendingPage = 0
-                            }
-                        },
-                        pageContent = { page, contentColor, fillWidth, onPageSize ->
-                            OnlineReaderPage(
-                                context = context,
-                                url = pages.getOrNull(page).orEmpty(),
-                                index = page,
-                                contentColor = contentColor,
-                                fillWidth = fillWidth,
-                                onSize = onPageSize
-                            )
+                ReaderStage(
+                    chapterKey = current.uuid,
+                    pages = pages,
+                    initialPage = pendingPage,
+                    chapterTitle = current.name,
+                    prevChapterTitle = chapters.getOrNull(index - 1)?.name,
+                    nextChapterTitle = chapters.getOrNull(index + 1)?.name,
+                    hasPrevChapter = index > 0,
+                    hasNextChapter = index < chapters.lastIndex,
+                    onPrevChapter = {
+                        if (index > 0) {
+                            index -= 1
+                            pendingPage = -1
                         }
-                    )
-                }
+                    },
+                    onNextChapter = {
+                        if (index < chapters.lastIndex) {
+                            index += 1
+                            pendingPage = 0
+                        }
+                    },
+                    onPageChanged = { page ->
+                        ReadingProgress.saveOnline(
+                            context = context,
+                            sourceId = comic.sourceId,
+                            pathWord = comic.pathWord,
+                            title = comic.title,
+                            cover = comic.cover,
+                            chapterUuid = current.uuid,
+                            chapterTitle = current.name,
+                            page = page
+                        )
+                    },
+                    onBack = backToDetail,
+                    chapters = chapters.map { it.name },
+                    currentChapterIndex = index,
+                    onSelectChapter = { target ->
+                        if (target != index && target in chapters.indices) {
+                            index = target
+                            pendingPage = 0
+                        }
+                    },
+                    pageContent = { page, contentColor, fillWidth, onPageSize ->
+                        OnlineReaderPage(
+                            context = context,
+                            url = pages.getOrNull(page).orEmpty(),
+                            index = page,
+                            contentColor = contentColor,
+                            fillWidth = fillWidth,
+                            onSize = onPageSize
+                        )
+                    }
+                )
             }
         }
     }

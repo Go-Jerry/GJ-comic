@@ -85,51 +85,50 @@ fun ReaderScreen(
     }
 
     ReaderImmersiveBars {
-        key(index) {
-            ReaderStage(
-                pages = chapter?.pages ?: emptyList(),
-                initialPage = pendingPage,
-                chapterTitle = chapter?.title.orEmpty(),
-                prevChapterTitle = chapters.getOrNull(index - 1)?.title,
-                nextChapterTitle = chapters.getOrNull(index + 1)?.title,
-                hasPrevChapter = index > 0,
-                hasNextChapter = index < chapters.lastIndex,
-                onPrevChapter = {
-                    if (index > 0) {
-                        index -= 1
-                        pendingPage = -1
-                    }
-                },
-                onNextChapter = {
-                    if (index < chapters.lastIndex) {
-                        index += 1
-                        pendingPage = 0
-                    }
-                },
-                onPageChanged = { page ->
-                    ReadingProgress.saveLocal(context, comic, index, page)
-                },
-                onBack = onBack,
-                chapters = chapters.map { it.title },
-                currentChapterIndex = index,
-                onSelectChapter = { target ->
-                    if (target != index && target in chapters.indices) {
-                        index = target
-                        pendingPage = 0
-                    }
-                },
-                pageContent = { page, contentColor, fillWidth, onPageSize ->
-                    LocalReaderPage(
-                        context = context,
-                        path = chapter?.pages?.getOrNull(page).orEmpty(),
-                        index = page,
-                        contentColor = contentColor,
-                        fillWidth = fillWidth,
-                        onSize = onPageSize
-                    )
+        ReaderStage(
+            chapterKey = index,
+            pages = chapter?.pages ?: emptyList(),
+            initialPage = pendingPage,
+            chapterTitle = chapter?.title.orEmpty(),
+            prevChapterTitle = chapters.getOrNull(index - 1)?.title,
+            nextChapterTitle = chapters.getOrNull(index + 1)?.title,
+            hasPrevChapter = index > 0,
+            hasNextChapter = index < chapters.lastIndex,
+            onPrevChapter = {
+                if (index > 0) {
+                    index -= 1
+                    pendingPage = -1
                 }
-            )
-        }
+            },
+            onNextChapter = {
+                if (index < chapters.lastIndex) {
+                    index += 1
+                    pendingPage = 0
+                }
+            },
+            onPageChanged = { page ->
+                ReadingProgress.saveLocal(context, comic, index, page)
+            },
+            onBack = onBack,
+            chapters = chapters.map { it.title },
+            currentChapterIndex = index,
+            onSelectChapter = { target ->
+                if (target != index && target in chapters.indices) {
+                    index = target
+                    pendingPage = 0
+                }
+            },
+            pageContent = { page, contentColor, fillWidth, onPageSize ->
+                LocalReaderPage(
+                    context = context,
+                    path = chapter?.pages?.getOrNull(page).orEmpty(),
+                    index = page,
+                    contentColor = contentColor,
+                    fillWidth = fillWidth,
+                    onSize = onPageSize
+                )
+            }
+        )
     }
 }
 
