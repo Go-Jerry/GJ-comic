@@ -125,6 +125,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import com.gcomic.app.ui.components.LocalReaderPinchHandledByParent
 import com.gcomic.app.ui.components.LocalReaderZoomed
 import com.gcomic.app.ui.components.ReaderLayoutOverlay
+import com.gcomic.app.ui.ReaderWindowBars
 
 /** 底部状态栏中章节名最多显示的字数 */
 private const val BOTTOM_TITLE_MAX = 10
@@ -266,13 +267,10 @@ private fun ReaderStageBody(
     // 跨章切换时 ReaderScreen / OnlineReaderScreen 会用 key(章节) 重建本组件，旧实例 onDispose
     // 若先 show、新实例下一帧再 hide，真机上就是「跨章瞬间顶部状态栏闪一下」。
     val view = LocalView.current
+    // v2.5.25: the status bar is hidden at window level before entering the reader route.
+    // Keep only an idempotent reinforcement here; there is no show path any more.
     DisposableEffect(Unit) {
-        val window = activity?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-        controller?.hide(WindowInsetsCompat.Type.statusBars())
-        controller?.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        // 只隐藏不恢复：跨章重建期间状态栏始终保持隐藏，不会闪出
+        ReaderWindowBars.reinforce()
         onDispose { }
     }
 
@@ -1782,64 +1780,51 @@ private fun Context.findReaderActivity(): Activity? {
 }
 
 /**
- * v2.5.24：阅读页「沉浸式状态栏」容器。
+ * v2.5.25: reader-page window effects (brightness / keep screen on) + window-level immersion.
  *
- * 阅读器跨章（读上一章 / 下一章）会在 ReaderScreen / OnlineReaderScreen 中用 key(章节) 重建 ReaderStage，
- * 旧实例 onDispose 里恢复状态栏、新实例下一帧再隐藏，真机上就会出现「跨章瞬间顶部状态栏闪一下」。
- * 把状态栏的隐藏/恢复上提到章节 key 之外的这个稳定容器后，跨章重建期间状态栏始终保持隐藏，
- * 只有真正退出阅读页时才恢复。
+ * The status bar visibility is owned by the window-level state machine
+ * [com.gcomic.app.ui.ReaderWindowBars]: it is hidden BEFORE the reader route is entered and is
+ * restored only when the reader route is really left. Nothing in the reader's Compose tree can
+ * show it again, so chapter switching / loading / error states can never flash it.
+ *
+ * Call this ONCE at the top of ReaderScreen / OnlineReaderScreen (outside every chapter key and
+ * outside every loading / error / epub branch) so unmounting never re-shows the status bar.
  */
 @Composable
-fun ReaderImmersiveBars(content: @Composable () -> Unit) {
+fun ReaderWindowEffects() {
     val context = LocalContext.current
-    val view = LocalView.current
     val activity = remember(context) { context.findReaderActivity() }
-    // v2.5.24：亮度与屏幕常亮由本容器统一维护（容器在章节 key 之外，跨章不会重建、不会重复改写 window 属性）
     val followSystemBrightness = ReaderSettingsStore.followSystemBrightness
     val brightness = ReaderSettingsStore.brightness
     val keepScreenOn = ReaderSettingsStore.keepScreenOn
-    DisposableEffect(activity, view, followSystemBrightness, brightness, keepScreenOn) {
+    DisposableEffect(activity, followSystemBrightness, brightness, keepScreenOn) {
+        ReaderWindowBars.enterImmersive()
         val window = activity?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-        // v2.5.24：除 InsetsController 外，再补一层窗口级 legacy 全屏标志（挂在 decorView 上）。
-        // InsetsController.hide 是视图层的一次性请求，跨章时整棵 ReaderStage 被 key 卸载重建，
-        // 重建窗口期内窗口内容被清空，ViewRootImpl 重新布局时会把系统栏可见性重新评估，
-        // 真机上表现为状态栏出现并按约 0.3s 淡出。decorView 的 systemUiVisibility 不随子组件重建丢失，
-        // 并且在每次 layout 后重新应用一次，可覆盖跨章重建的窗口期。
-        val decor = window?.decorView
-        val appliedFlags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-            View.SYSTEM_UI_FLAG_FULLSCREEN
-        val layoutListener = View.OnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-            if (v.systemUiVisibility != appliedFlags) v.systemUiVisibility = appliedFlags
-        }
-        decor?.let {
-            it.systemUiVisibility = appliedFlags
-            it.addOnLayoutChangeListener(layoutListener)
-        }
-        // 亮度与常亮也在这里统一应用：它们会改写 window 属性，留在 ReaderStage 里会随跨章重建重复执行
         if (keepScreenOn) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         applyStageBrightness(activity, followSystemBrightness, brightness)
-        controller?.hide(WindowInsetsCompat.Type.statusBars())
-        controller?.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         onDispose {
-            // 只有退出阅读页时才恢复状态栏；跨章重建不会走到这里
-            decor?.removeOnLayoutChangeListener(layoutListener)
-            decor?.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
-            controller?.show(WindowInsetsCompat.Type.statusBars())
-            // 亮度与屏幕常亮同样在这里才恢复，避免跨章重建时改写 window 属性触发状态栏重新显示
+            // Only undo what this container changed. The status bar stays hidden.
             applyStageBrightness(activity, true, 1f)
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
-    ReaderStatusBarGuard {
-        content()
+}
+
+/**
+ * Kept for the existing reader structure: reinforces immersion and keeps the touch-time
+ * compensation. It has no show path, so being unmounted mid-chapter is harmless.
+ */
+@Composable
+fun ReaderImmersiveBars(content: @Composable () -> Unit) {
+    DisposableEffect(Unit) {
+        ReaderWindowBars.enterImmersive()
+        onDispose { }
     }
+    ReaderStatusBarGuard { content() }
 }
 
 /**
@@ -1864,7 +1849,7 @@ private fun ReaderStatusBarGuard(content: @Composable () -> Unit) {
                 awaitPointerEventScope {
                     while (true) {
                         awaitPointerEvent(PointerEventPass.Initial)
-                        c.hide(WindowInsetsCompat.Type.statusBars())
+                        ReaderWindowBars.reinforce()
                     }
                 }
             }

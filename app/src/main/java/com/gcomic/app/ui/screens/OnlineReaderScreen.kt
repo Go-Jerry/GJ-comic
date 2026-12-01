@@ -61,6 +61,7 @@ fun OnlineReaderScreen(
     initialPage: Int = 0,
     onBack: () -> Unit
 ) {
+    ReaderWindowEffects()
     val source = remember(sourceId) { Sources.byId(sourceId) ?: Sources.default }
     val context = LocalContext.current
 

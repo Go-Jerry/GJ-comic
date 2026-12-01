@@ -44,6 +44,7 @@ fun ReaderScreen(
     initialPage: Int = 0,
     onBack: () -> Unit
 ) {
+    ReaderWindowEffects()
     val context = LocalContext.current
     val comic = remember(comicId) { LocalSource.getComic(context, comicId) }
 

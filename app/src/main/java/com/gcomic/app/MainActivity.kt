@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -101,6 +102,7 @@ import com.gcomic.app.ui.screens.SplitTarget
 import com.gcomic.app.ui.screens.WebPageScreen
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import com.gcomic.app.ui.components.LocalCoverGridColumns
 import com.gcomic.app.ui.components.rememberCoverGridColumns
 import com.gcomic.app.ui.screens.SPLIT_LIST_WEIGHT
@@ -134,6 +136,7 @@ import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.ImportContacts
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
+import com.gcomic.app.ui.ReaderWindowBars
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -146,6 +149,8 @@ class MainActivity : ComponentActivity() {
         // WebView 远程调试，正式包不开（开启等于把网页上下文暴露给 adb）
         val debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (debuggable) android.webkit.WebView.setWebContentsDebuggingEnabled(true)
+        // v2.5.25: bind the window-level immersion state machine before any content is set
+        ReaderWindowBars.bind(this)
         Http.init(applicationContext)
         CacheManager.init(applicationContext)
         // 提前读取本地设置：启动缓存检查需要用到。）
@@ -183,6 +188,28 @@ class MainActivity : ComponentActivity() {
             }
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Return to foreground: the system re-shows the bars, restore immersion immediately.
+        ReaderWindowBars.reinforce()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Window refocused (navigation transition, unlock, activity switch): the frame where the
+        // status bar is most likely to come back. Reinforce here, before it can be drawn.
+        if (hasFocus) ReaderWindowBars.reinforce()
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val handled = super.dispatchTouchEvent(ev)
+        // A swipe can pull the bars out temporarily; put them back as soon as the finger lifts.
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> ReaderWindowBars.reinforce()
+        }
+        return handled
     }
 }
 
@@ -273,6 +300,17 @@ fun AppRoot() {
         it.startsWith("online_reader") || it.startsWith("reader") || it.startsWith("epub")
     }
 
+    // v2.5.25: immersion is driven by the route, not by the reader page's own composition, so the
+    // status bar is already hidden before the reader appears and comes back only after leaving it.
+    // SideEffect aligns the window state before the first frame (deep link / process recreation),
+    // so the reader route never even gets one frame with the status bar showing.
+    SideEffect {
+        if (immersiveRoute && !ReaderWindowBars.immersive) ReaderWindowBars.enterImmersive()
+    }
+    LaunchedEffect(immersiveRoute) {
+        if (immersiveRoute) ReaderWindowBars.enterImmersive() else ReaderWindowBars.exitImmersive()
+    }
+
     val inTabRoute = currentRouteBase != null && currentRouteBase in tabRoutes
     // 分栏来源本身就是 Tab 列表页（推荐/分类/搜索/书架）：此时左栏就是这张 Tab 的内容，
     // 底导必须照常显示，否则展开态分栏会看不到底部导航栏
@@ -300,8 +338,10 @@ fun AppRoot() {
         OnlineDetailScreen(
             sourceId = sourceId,
             pathWord = pathWord,
-            onBack = { navController.popBackStack() },
+            onBack = { ReaderWindowBars.exitImmersive(); navController.popBackStack() },
             onRead = { comic, chapter, groupName, page ->
+                // v2.5.25: hide the status bar BEFORE the reader route is pushed
+                ReaderWindowBars.enterImmersive()
                 navController.navigate(
                     "online_reader/${comic.sourceId}/${Uri.encode(comic.pathWord)}/${chapter.uuid}" +
                         "?title=${Uri.encode(chapter.name)}" +
@@ -332,8 +372,10 @@ fun AppRoot() {
 val localDetailContent: @Composable (String) -> Unit = { comicId ->
         DetailScreen(
             comicId = comicId,
-            onBack = { navController.popBackStack() },
+            onBack = { ReaderWindowBars.exitImmersive(); navController.popBackStack() },
             onRead = { comic, index, page ->
+                // v2.5.25: hide the status bar BEFORE the reader route is pushed
+                ReaderWindowBars.enterImmersive()
                 navController.navigate("reader/${Uri.encode(comic.id)}/$index?page=$page")
             },
             onSearch = { searchSourceId, keyword ->
@@ -591,7 +633,7 @@ var shelfTabState by rememberSaveable { mutableStateOf(1) }
             }
             composable("sources") {
                 SourceManagerScreen(
-                    onBack = { navController.popBackStack() },
+                    onBack = { ReaderWindowBars.exitImmersive(); navController.popBackStack() },
                     onOpenLogin = { sourceId -> navController.navigate("source_login/$sourceId") },
                     onOpenWeb = { url, title ->
                         navController.navigate("web?url=${Uri.encode(url)}&title=${Uri.encode(title)}")
@@ -607,41 +649,43 @@ var shelfTabState by rememberSaveable { mutableStateOf(1) }
                     // // 由页面内只做点击（点网页版。。。）
                     // 线路））关过期提示），不填表不提交
                     script = SourceLogin.webChannelScript(pageUrl).orEmpty(),
-                    onBack = { navController.popBackStack() }
+                    onBack = { ReaderWindowBars.exitImmersive(); navController.popBackStack() }
                 )
             }
             composable("source_login/{sourceId}") { entry ->
                 SourceLoginScreen(
                     sourceId = entry.arguments?.getString("sourceId").orEmpty(),
-                    onBack = { navController.popBackStack() }
+                    onBack = { ReaderWindowBars.exitImmersive(); navController.popBackStack() }
                 )
             }
             composable("about") {
-                AboutScreen(onBack = { navController.popBackStack() })
+                AboutScreen(onBack = { ReaderWindowBars.exitImmersive(); navController.popBackStack() })
             }
             composable("reader_settings") {
                 ReaderSettingsScreen(
-                    onBack = { navController.popBackStack() },
+                    onBack = { ReaderWindowBars.exitImmersive(); navController.popBackStack() },
                     onOpenBlockedWords = { navController.navigate("blocked_words") },
                     onOpenLayoutEditor = { navController.navigate("reader_layout") }
                 )
             }
 
             composable("reader_layout") {
-                CustomLayoutEditorScreen(onBack = { navController.popBackStack() })
+                CustomLayoutEditorScreen(onBack = { ReaderWindowBars.exitImmersive(); navController.popBackStack() })
             }
 
             composable("blocked_words") {
-                BlockedWordsScreen(onBack = { navController.popBackStack() })
+                BlockedWordsScreen(onBack = { ReaderWindowBars.exitImmersive(); navController.popBackStack() })
             }
 
             composable("cache") {
-                CacheSettingsScreen(onBack = { navController.popBackStack() })
+                CacheSettingsScreen(onBack = { ReaderWindowBars.exitImmersive(); navController.popBackStack() })
             }
             composable("downloads") {
                 DownloadScreen(
-                    onBack = { navController.popBackStack() },
+                    onBack = { ReaderWindowBars.exitImmersive(); navController.popBackStack() },
                     onRead = { sourceId, pathWord, _, groupName, uuid, chapterName ->
+                        // v2.5.25: hide the status bar BEFORE the reader route is pushed
+                        ReaderWindowBars.enterImmersive()
                         navController.navigate(
                             "online_reader/$sourceId/${Uri.encode(pathWord)}/$uuid" +
                                 "?title=${Uri.encode(chapterName)}" +
@@ -726,7 +770,7 @@ var splitTarget by remember(entry) {
                     sourceId = entry.arguments?.getString("sourceId") ?: "",
                     pathWord = Uri.decode(entry.arguments?.getString("pathWord") ?: ""),
                     comicTitle = Uri.decode(entry.arguments?.getString("title") ?: ""),
-                    onBack = { navController.popBackStack() },
+                    onBack = { ReaderWindowBars.exitImmersive(); navController.popBackStack() },
                     onOpenLogin = { commentSourceId ->
                         // 复用已有的网页登录页；返回本页后 ON_RESUME 自动刷新登录）
                         // navController.navigate("source_login/$commentSourceId")
@@ -765,7 +809,7 @@ var splitTarget by remember(entry) {
                     chapterTitle = entry.arguments?.getString("title") ?: "",
                     groupName = Uri.decode(entry.arguments?.getString("group") ?: ""),
                     initialPage = entry.arguments?.getInt("page") ?: 0,
-                    onBack = { navController.popBackStack() }
+                    onBack = { ReaderWindowBars.exitImmersive(); navController.popBackStack() }
                 )
             }
             composable(
@@ -841,7 +885,7 @@ var splitTarget by remember(entry) {
                     comicId = comicId,
                     chapterIndex = chapterIndex,
                     initialPage = entry.arguments?.getInt("page") ?: 0,
-                    onBack = { navController.popBackStack() }
+                    onBack = { ReaderWindowBars.exitImmersive(); navController.popBackStack() }
                 )
             }
             }
@@ -884,6 +928,8 @@ var splitTarget by remember(entry) {
                                 pathWord = overlayTarget.pathWord,
                                 onBack = closePane,
                                 onRead = { comic, chapter, groupName, page ->
+                                    // v2.5.25: hide the status bar BEFORE the reader route is pushed
+                                    ReaderWindowBars.enterImmersive()
                                     navController.navigate(
                                         "online_reader/${comic.sourceId}/${Uri.encode(comic.pathWord)}/${chapter.uuid}" +
                                             "?title=${Uri.encode(chapter.name)}" +
@@ -914,6 +960,8 @@ var splitTarget by remember(entry) {
                                 comicId = overlayTarget.comicId,
                                 onBack = closePane,
                                 onRead = { comic, index, page ->
+                                    // v2.5.25: hide the status bar BEFORE the reader route is pushed
+                                    ReaderWindowBars.enterImmersive()
                                     navController.navigate("reader/${Uri.encode(comic.id)}/$index?page=$page")
                                 },
                                 onSearch = { searchSourceId, keyword ->
