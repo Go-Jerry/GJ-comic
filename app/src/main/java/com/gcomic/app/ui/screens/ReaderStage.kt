@@ -213,7 +213,10 @@ fun ReaderStage(
     var sheetVisible by remember { mutableStateOf(false) }
     var catalogVisible by remember { mutableStateOf(false) }
 
-    // 隐藏系统状态栏（保留底部信息），退出阅读器时恢复
+    // 隐藏系统状态栏（保留底部信息）。
+    // v2.5.24：状态栏的恢复（show）不再放在这里，改由阅读页容器 ReaderImmersiveBars() 承担。
+    // 跨章切换时 ReaderScreen / OnlineReaderScreen 会用 key(章节) 重建本组件，旧实例 onDispose
+    // 若先 show、新实例下一帧再 hide，真机上就是「跨章瞬间顶部状态栏闪一下」。
     val view = LocalView.current
     DisposableEffect(Unit) {
         val window = activity?.window
@@ -221,18 +224,18 @@ fun ReaderStage(
         controller?.hide(WindowInsetsCompat.Type.statusBars())
         controller?.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        onDispose {
-            controller?.show(WindowInsetsCompat.Type.statusBars())
-        }
+        // 只隐藏不恢复：跨章重建期间状态栏始终保持隐藏，不会闪出
+        onDispose { }
     }
 
     // 阅读亮度
+    // v2.5.24：跨章重建时旧实例不再恢复亮度/清屏常亮标志。
+    // 这两步都会改写 window 属性（setAttributes / clearFlags），WindowManager 会重新布局窗口，
+    // 系统借此重新评估系统栏可见性，真机上表现为「跨章瞬间顶部状态栏闪一下」。
+    // 恢复动作统一交给稳定的阅读页容器 ReaderImmersiveBars()，只在真正退出阅读页时执行。
     DisposableEffect(followSystemBrightness, brightness) {
         applyStageBrightness(activity, followSystemBrightness, brightness)
         onDispose { }
-    }
-    DisposableEffect(Unit) {
-        onDispose { applyStageBrightness(activity, true, brightness) }
     }
     // 屏幕常亮
     DisposableEffect(keepScreenOn) {
@@ -242,7 +245,7 @@ fun ReaderStage(
         } else {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
-        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        onDispose { }
     }
 
     if (pages.isEmpty()) {
@@ -314,6 +317,16 @@ fun ReaderStage(
     // 表现为「连点几次只翻一两次」。这里记住上一次点击已确定的逻辑页作为下一次的基准，
     // 落定值与基准不一致（用户手势滑动、切章、跳转）时立即丢弃，避免沿用过期基准。
     var turnAnchor by remember(pageCount, dualPage, stepPages) { mutableStateOf<Int?>(null) }
+    // v2.5.24：退化为「只显示一页」的槽位（-1 表示无）。
+    // 侧边按钮「后移一页」把画面起页平移一页后（1-2 → 2-3）再点「上一页」，目标页回到该屏起页；
+    // 若仍按并排渲染会把当前屏刚显示过的相邻页再并排一次（又变回 1-2），
+    // 所以该屏只渲染目标页一幅，另一侧留黑。
+    var soloScreen by remember(pageCount, dualPage, stepPages, plan.signature()) {
+        mutableIntStateOf(-1)
+    }
+    // v2.5.24：当前屏已退化为「只显示一页」时，页码等文案也按该屏实际渲染的一页显示（1 而不是 1-2）
+    val soloScreenActive = soloScreen >= 0 && soloScreen == plan.screenOf(currentPage)
+    val shownPageCount = if (soloScreenActive) 1 else visiblePageCount
     // 页图解码完成后回传宽高（页下标、宽、高）：宽 > 高即横图，回填后由槽位规划让该页独占一屏。
     // 回填是异步的（首页可能先按纵向并排出现一帧），但页码 / 进度始终以规划后的起页为准。
     val pageSizeReporter: (Int, Int, Int) -> Unit = remember(pageCount, landscapePages) {
@@ -443,6 +456,8 @@ fun ReaderStage(
 
                     else -> {
                         val screen = settled - 1
+                        // v2.5.24：落到别的槽位（手势滑动 / 整屏翻页）后，单页屏退化状态失效
+                        if (soloScreen >= 0 && soloScreen != screen) soloScreen = -1
                         // 当前阅读页 = 该屏起页 + 单页步进偏移（侧边按钮单页平移后的起页）；
                         // 偏移只属于它记录的槽位，滑到别的槽位时一律按该槽起页落位，
                         // 否则相邻两屏的起页都会被推后一页，出现同一张页面在两侧重复
@@ -472,6 +487,8 @@ fun ReaderStage(
             // 不会落在「并排屏 / 独占屏」两个含同一页的槽位之间
             val screen = plan.screenOf(target)
             spreadOffset = 0
+            // 跳转（目录 / 进度）后按该屏完整排版显示，取消之前的单页屏退化
+            soloScreen = -1
             scope.launch { pagerState.animateScrollToPage(screen + 1) }
         }
     }
@@ -520,6 +537,20 @@ fun ReaderStage(
                     // 独占屏（横图 / 整屏单页排版）没有左右顺位，偏移固定 0
                     val targetShift = if (plan.sizeFrom(screenStart) <= 1) 0
                     else rawShift.coerceIn(0, (plan.columns - 1).coerceAtLeast(0))
+                    // v2.5.24：从偏移态（本屏起页已被后移一页）往回退到该屏起页时，本屏退化为单页屏，
+                    // 只显示目标页一幅、另一侧留黑，不再把当前屏刚显示过的相邻页硬并排出来
+                    soloScreen = if (plan.shouldSoloAfterStep(
+                            columns = plan.columns,
+                            currentShift = shift,
+                            delta = delta,
+                            targetShift = targetShift,
+                            targetIsLandscape = plan.isLandscapePage(targetPage)
+                        )
+                    ) {
+                        targetScreen
+                    } else {
+                        -1
+                    }
                     spreadOffset = targetShift
                     turnAnchor = targetPage
                     currentPage = targetPage
@@ -603,14 +634,21 @@ fun ReaderStage(
                 // v2.5.23：翻整屏时沿用当前屏内偏移（前移/后移一页调整过的奇偶），
                 // 按「当前起页 ± 本屏并排页数」推进再换算回目标屏内偏移，前后方向都不把偏移清零，
                 // 调整后的左右奇偶关系因此保持不变（例如 2-3 后点下一页得 4-5，再点上一页回到 2-3）
-                val stepNow = plan.sizeFromSlot(curScreen, spreadOffset)
+                // v2.5.24：退化单页屏（本屏只渲染一页）实际只前进/后退 1 页，
+                // 不能按规划的两页推进，否则「只含第 1 页」的屏再点下一页会跳过第 2 页直接到 3-4
+                val soloHere = soloScreen == curScreen
+                val stepNow = if (soloHere) 1
+                else plan.sizeFromSlot(curScreen, spreadOffset)
                     .coerceIn(1, plan.columns.coerceAtLeast(1))
                 var stepTarget = base + if (forward) stepNow else -stepNow
                 if (!forward && stepTarget < 0 && base > 0) stepTarget = 0
                 if (forward && stepTarget >= pageCount && base < pageCount - 1) stepTarget = pageCount - 1
                 val stepScreen = if (stepTarget in 0 until pageCount) plan.screenOf(stepTarget) else -1
                 val stepScreenStart = if (stepScreen >= 0) plan.startOf(stepScreen) else -1
-                if (stepScreen >= 0 && stepScreenStart != plan.startOf(curScreen)) {
+                // v2.5.24：单页屏的下一个目标页仍属于本屏时（只含第 1 页 → 第 2 页），
+                // 允许在原屏内用屏内偏移渲染出 2-3 并排，而不是跳到下一屏漏掉第 2 页
+                val staySameScreen = soloHere && stepTarget in 0 until pageCount
+                if (stepScreen >= 0 && (stepScreenStart != plan.startOf(curScreen) || staySameScreen)) {
                     // 目标屏是真屏：偏移按目标起页换算，单页屏（横图独占 / 末页落单）没有左右顺位，
                     // 末屏后移会越过页尾时 stickyOffset 同样归一为 0，保证记录页与渲染页一致
                     val desiredShift = (stepTarget - stepScreenStart)
@@ -618,6 +656,20 @@ fun ReaderStage(
                     val targetShift = plan.stickyOffset(stepScreen, desiredShift)
                     val targetPage = (stepScreenStart + targetShift)
                         .coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                    // v2.5.24：与侧边按钮 / 音量键同一规则——从偏移态（本屏起页被后移一页）往回退到
+                    // 该屏起页时，本屏退化为单页屏，只渲染目标页一幅、另一侧留黑
+                    soloScreen = if (plan.shouldSoloAfterStep(
+                            columns = plan.columns,
+                            currentShift = shift,
+                            delta = if (forward) 1 else -1,
+                            targetShift = targetShift,
+                            targetIsLandscape = plan.isLandscapePage(targetPage)
+                        )
+                    ) {
+                        stepScreen
+                    } else {
+                        -1
+                    }
                     spreadOffset = targetShift
                     turnAnchor = targetPage
                     currentPage = targetPage
@@ -639,6 +691,19 @@ fun ReaderStage(
                         // 沿用顺位后起页没有前移（仍停在当前页）：退回该屏对齐起页，保证一次点击必推进
                         val fbPage = if (candidate == base) fbStart else candidate
                         val fbApplied = if (fbPage == fbStart) 0 else fbShift
+                        // v2.5.24：同上，整屏翻回偏移屏起页时退化为单页屏（只显示一方）
+                        soloScreen = if (plan.shouldSoloAfterStep(
+                                columns = plan.columns,
+                                currentShift = shift,
+                                delta = if (forward) 1 else -1,
+                                targetShift = fbApplied,
+                                targetIsLandscape = plan.isLandscapePage(fbPage)
+                            )
+                        ) {
+                            fallbackScreen
+                        } else {
+                            -1
+                        }
                         spreadOffset = fbApplied
                         turnAnchor = fbPage
                         currentPage = fbPage
@@ -944,6 +1009,7 @@ fun ReaderStage(
                     pageCount = pageCount,
                     plan = plan,
                     spreadOffset = spreadOffset,
+                    soloScreen = soloScreen,
                     rightToLeft = mode == PageTurnMode.RTL,
                     hasPrevChapter = hasPrevChapter,
                     hasNextChapter = hasNextChapter,
@@ -974,7 +1040,7 @@ fun ReaderStage(
             ReaderStatusRow(
                 page = currentPage + 1,
                 pageCount = pageCount,
-                pagesPerScreen = visiblePageCount,
+                pagesPerScreen = shownPageCount,
                 showPageNumber = showPageNumber,
                 showTime = showReaderTime,
                 showBattery = showReaderBattery,
@@ -998,7 +1064,7 @@ fun ReaderStage(
                 nodes = layoutNodes,
                 page = currentPage + 1,
                 pageCount = pageCount,
-                pagesPerScreen = visiblePageCount,
+                pagesPerScreen = shownPageCount,
                 chapterTitle = chapterTitle,
                 contentColor = contentColor,
                 showPageNumber = showPageNumber,
@@ -1094,7 +1160,7 @@ fun ReaderStage(
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = pageLabel(currentPage + 1, pageCount, visiblePageCount),
+                            text = pageLabel(currentPage + 1, pageCount, shownPageCount),
                             color = Color.White,
                             fontSize = 12.sp
                         )
@@ -1246,6 +1312,8 @@ private fun SlotContent(
     plan: SpreadPlan,
     /** 粘性单页偏移：侧边按钮单页平移后所有槽位统一后移的页数（0..columns-1） */
     spreadOffset: Int,
+    /** 退化为单页屏的槽位（-1 表示无）：该槽位只渲染起页一幅，另一侧留黑 */
+    soloScreen: Int,
     rightToLeft: Boolean,
     hasPrevChapter: Boolean,
     hasNextChapter: Boolean,
@@ -1276,10 +1344,12 @@ private fun SlotContent(
         else -> {
             // 该屏起页 = 规划给出的槽位起页 + 粘性单页偏移：偏移对每一屏统一生效，
             // 单页平移后左右顺位整体翻转并保持（左奇右偶 → 左偶右奇），不会在下一屏退回原顺位
-            val slotOffset = plan.stickyOffset(slot - 1, spreadOffset)
+            // v2.5.24：单页屏退化槽位不接受单页偏移，固定按 1 页渲染
+            val soloHere = soloScreen == (slot - 1)
+            val slotOffset = if (soloHere) 0 else plan.stickyOffset(slot - 1, spreadOffset)
             val startPage = (plan.startOf(slot - 1) + slotOffset).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
             // 本屏并排页数：横图起页 / 整屏单页排版为 1；两张纵向页并排为 2
-            val columns = plan.sizeFromSlot(slot - 1, slotOffset)
+            val columns = if (soloHere) 1 else plan.sizeFromSlot(slot - 1, slotOffset)
             if (columns <= 1) {
                 // v2.5.23：单页屏按图向区分渲染。
                 // - 横向图（宽 > 高）：独占一屏时按整屏铺开显示，横向图在半屏里会被压得太小；
@@ -1288,7 +1358,11 @@ private fun SlotContent(
                 //   与并排屏的摆放一致，前后翻页时同一页不会左右跳位。
                 // 整屏单页排版（非双页）本身一页就是一屏，走下面的铺满分支。
                 if (plan.columns >= 2 && !plan.isLandscapePage(startPage)) {
-                    val pageOnRight = if (rightToLeft) startPage % 2 == 0 else startPage % 2 == 1
+                    // v2.5.24：退化单页屏（soloHere）固定靠左显示、另一侧留空。
+                    // 该类屏只由「偏移态后退 + 整屏翻回」产生，此时该页已是本屏唯一页，
+                    // 若再按奇偶落位会与并排屏的左右顺位错开，观感上像半屏画歪。
+                    val pageOnRight = if (soloHere) false
+                    else if (rightToLeft) startPage % 2 == 0 else startPage % 2 == 1
                     Row(modifier = modifier.fillMaxSize()) {
                         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                             if (!pageOnRight) pageContent(startPage, contentColor, false)
@@ -1671,4 +1745,34 @@ private fun Context.findReaderActivity(): Activity? {
         ctx = ctx.baseContext
     }
     return null
+}
+
+/**
+ * v2.5.24：阅读页「沉浸式状态栏」容器。
+ *
+ * 阅读器跨章（读上一章 / 下一章）会在 ReaderScreen / OnlineReaderScreen 中用 key(章节) 重建 ReaderStage，
+ * 旧实例 onDispose 里恢复状态栏、新实例下一帧再隐藏，真机上就会出现「跨章瞬间顶部状态栏闪一下」。
+ * 把状态栏的隐藏/恢复上提到章节 key 之外的这个稳定容器后，跨章重建期间状态栏始终保持隐藏，
+ * 只有真正退出阅读页时才恢复。
+ */
+@Composable
+fun ReaderImmersiveBars(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val activity = remember(context) { context.findReaderActivity() }
+    DisposableEffect(activity, view) {
+        val window = activity?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        controller?.hide(WindowInsetsCompat.Type.statusBars())
+        controller?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        onDispose {
+            // 只有退出阅读页时才恢复状态栏；跨章重建不会走到这里
+            controller?.show(WindowInsetsCompat.Type.statusBars())
+            // 亮度与屏幕常亮同样在这里才恢复，避免跨章重建时改写 window 属性触发状态栏重新显示
+            applyStageBrightness(activity, true, 1f)
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+    content()
 }

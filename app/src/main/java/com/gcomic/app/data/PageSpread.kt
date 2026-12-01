@@ -233,4 +233,23 @@ class SpreadPlan internal constructor(
 
     /** 布局签名：起页与页数任一变化即视为布局重建（Compose 里作为 key 用） */
     fun signature(): String = starts.joinToString(",") + "|" + sizes.joinToString(",") + "|" + columns
+
+    /**
+     * v2.5.24：单页步进后目标屏是否退化为「只显示一页」的单页屏。
+     *
+     * 场景：双页排版下用侧边按钮「后移一页」把画面起页平移一页（1-2 → 2-3），此时再点「上一页」，
+     * 目标页回到该屏起页。若仍按并排渲染，会把当前屏刚显示过的相邻页再并排一次（又出现 1-2），
+     * 因此该屏只渲染目标页一幅、另一侧留黑。
+     *
+     * 条件：双页排版、当前屏带单页偏移（画面已后移）、本次方向为后退、
+     * 目标页正是该屏起页（目标偏移归 0）、目标页不是横图（横图本就独占整屏）。
+     */
+    fun shouldSoloAfterStep(
+        columns: Int,
+        currentShift: Int,
+        delta: Int,
+        targetShift: Int,
+        targetIsLandscape: Boolean
+    ): Boolean =
+        columns >= 2 && currentShift > 0 && delta < 0 && targetShift == 0 && !targetIsLandscape
 }

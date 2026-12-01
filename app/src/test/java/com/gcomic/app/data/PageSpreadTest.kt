@@ -437,4 +437,40 @@ class PageSpreadTest {
         assertEquals(odd.startOf(intoLast.first), intoLast.third)
     }
 
+    @Test
+    fun singlePageScreenDegradesOnlyWhenSteppingBackToScreenStartWithShift() {
+        val plan = PageSpread.plan(pageCount = 6, columns = 2, stepPages = 2) { false }
+        // 1-2 并排时「后移一页」得到 2-3（本屏起页被平移，shift = 1）；
+        // 此时点「上一页」目标页回到本屏起页，该屏应退化为只显示一页（第 1 页），而不是又并排 1-2
+        assertTrue(plan.shouldSoloAfterStep(columns = 2, currentShift = 1, delta = -1, targetShift = 0, targetIsLandscape = false))
+        // 同条件但目标页是横图：横图本就独占整屏，无需退化
+        assertFalse(plan.shouldSoloAfterStep(columns = 2, currentShift = 1, delta = -1, targetShift = 0, targetIsLandscape = true))
+        // 未平移（当前屏没有单页偏移）：后退只是正常整屏翻页，保持并排
+        assertFalse(plan.shouldSoloAfterStep(columns = 2, currentShift = 0, delta = -1, targetShift = 0, targetIsLandscape = false))
+        // 前进方向不退化
+        assertFalse(plan.shouldSoloAfterStep(columns = 2, currentShift = 1, delta = 1, targetShift = 0, targetIsLandscape = false))
+        // 单页排版（关闭双页）不涉及
+        assertFalse(plan.shouldSoloAfterStep(columns = 1, currentShift = 1, delta = -1, targetShift = 0, targetIsLandscape = false))
+        // 目标偏移未归零时保持并排
+        assertFalse(plan.shouldSoloAfterStep(columns = 2, currentShift = 1, delta = -1, targetShift = 1, targetIsLandscape = false))
+    }
+
+    @Test
+    fun pageOneSoloScreenShowsOnlyFirstPageOfDualLayout() {
+        // 双页排版下第 1 页所在屏是 0-1 并排；退化后只渲染起页 1 页，偏移固定 0
+        val plan = PageSpread.plan(pageCount = 6, columns = 2, stepPages = 2) { false }
+        val screen = plan.screenOf(0)
+        assertEquals(0, screen)
+        assertEquals(2, plan.sizeFromSlot(screen, plan.stickyOffset(screen, 1)))
+        // 「后移一页」的偏移落在本屏内，目标页正是本屏起页时触发退化
+        assertEquals(1, plan.stickyOffset(screen, 1))
+        assertTrue(plan.shouldSoloAfterStep(
+            columns = plan.columns,
+            currentShift = plan.stickyOffset(screen, 1),
+            delta = -1,
+            targetShift = 0,
+            targetIsLandscape = plan.isLandscapePage(0)
+        ))
+    }
+
 }
