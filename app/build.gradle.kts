@@ -54,8 +54,8 @@ android {
         applicationId = "com.gcomic.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 167
-        versionName = "2.5.32"
+        versionCode = 168
+        versionName = "2.5.33"
 
         // ����ģ���ȡ GitHub API �á�ֵ�� Base64 ����??token��������??local.properties ��ȡ����
         // �������ģ���??token �Կɶ��ַ������� APK ����ַ�����ʾδ���ã�����ʱ����Ϊδ��֤����??

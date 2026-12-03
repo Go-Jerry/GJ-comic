@@ -77,6 +77,7 @@ import com.gcomic.app.data.online.Http
 import com.gcomic.app.data.online.RepoStore
 import com.gcomic.app.data.online.SourceLogin
 import com.gcomic.app.data.online.SourceStore
+import com.gcomic.app.ui.components.AppNoticeHost
 import com.gcomic.app.ui.components.AppUpdateHost
 import com.gcomic.app.ui.screens.AboutScreen
 import com.gcomic.app.ui.screens.BookshelfScreen
@@ -517,6 +518,7 @@ if (ReaderSettingsStore.autoCleanCache) {
     Box(modifier = Modifier.fillMaxSize()) {
         // 应用更新：启动静默检查 + 发现新版本/下载进度/安装提示的全局对话框
         AppUpdateHost()
+        AppNoticeHost()
         if (!immersiveRoute) {
             Box(
                 modifier = Modifier

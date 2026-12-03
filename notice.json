@@ -1,0 +1,12 @@
+{
+  "_readme": "全局公告文件：App 启动时会拉取本文件。把 enabled 改成 true 并修改 id/title/body 即可向所有已安装用户发送公告，无需发布新版本。id 变化才会当作新公告再次弹出；once=false 表示每次启动都弹。minVersionCode/maxVersionCode 为 0 表示不限制版本范围。",
+  "enabled": false,
+  "id": "2026-12-03-1",
+  "title": "公告",
+  "body": "这里填写公告正文，支持换行。",
+  "linkLabel": "查看详情",
+  "linkUrl": "",
+  "once": true,
+  "minVersionCode": 0,
+  "maxVersionCode": 0
+}
