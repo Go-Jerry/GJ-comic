@@ -3,6 +3,7 @@ package com.gcomic.app.data
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import com.gcomic.app.data.online.script.SourceConfigBackup
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -27,8 +28,8 @@ import java.util.Locale
  */
 object UserBackup {
 
-    /** 3 = 备份新增 settings（用户设置）；2 = 新增 groups；1 = 只有收藏与进度 */
-    private const val VERSION = 3
+    /** 4 = 新增 sourceSettings（图源脚本设置项，不含登录态）；3 = 新增 settings（用户设置）；2 = 新增 groups；1 = 只有收藏与进度 */
+    private const val VERSION = 4
 
     /** 导入方式：决定收藏、阅读进度与收藏分组如何处理当前本地数据 */
     enum class ImportMode(
@@ -49,7 +50,9 @@ object UserBackup {
         val favorites: Int,
         val progress: Int,
         val groups: Int = 0,
-        val settings: Int = 0
+        val settings: Int = 0,
+        /** 写入的图源脚本设置项数量（未导入图源配置时为 0） */
+        val sources: Int = 0
     )
 
     /** 备份文件解析结果 */
@@ -60,7 +63,9 @@ object UserBackup {
         /** 分组信息；旧版本备份文件没有该字段时为 null */
         val groupsJson: String? = null,
         /** 用户设置（JSON 字符串）；v2 及更早的备份文件没有该字段时为 null */
-        val settingsJson: String? = null
+        val settingsJson: String? = null,
+        /** 图源脚本设置项（JSON 字符串）；v3 及更早的备份文件没有该字段时为 null */
+        val sourceSettingsJson: String? = null
     )
 
     /** 备份文件名：gcomic_backup_20261018_153000.json */
@@ -92,6 +97,8 @@ object UserBackup {
             GroupStore.exportJson()?.let { put("groups", JSONObject(it)) }
             // 用户设置随收藏 / 阅读记录一次导出，不弹任何选项
             put("settings", JSONObject(ReaderSettingsStore.exportJson(context)))
+            // 图源配置：只导出脚本设置项（服务器地址、渠道等），不带任何登录态，也不弹选项
+            put("sourceSettings", SourceConfigBackup.export(context))
         }.toString()
     }
 
@@ -120,12 +127,14 @@ object UserBackup {
         val progress = root.optJSONArray("progress") ?: JSONArray()
         val groups = root.optJSONObject("groups")
         val settings = root.optJSONObject("settings")
+        val sourceSettings = root.optJSONObject("sourceSettings")
         Backup(
             favoritesJson = favorites.toString(),
             progressJson = progress.toString(),
             exportedAt = root.optLong("exportedAt", 0L),
             groupsJson = groups?.toString(),
-            settingsJson = settings?.toString()
+            settingsJson = settings?.toString(),
+            sourceSettingsJson = sourceSettings?.toString()
         )
     }.getOrNull()
 
@@ -165,7 +174,9 @@ object UserBackup {
         val replace: Boolean,
         val favorites: Boolean,
         val progress: Boolean,
-        val settings: Boolean = false
+        val settings: Boolean = false,
+        /** 是否导入图源配置（脚本设置项）；备份文件里没有该段时导入为空操作 */
+        val sources: Boolean = false
     )
 
     /** 按勾选范围与覆盖/合并方式导入；未勾选的类别保持本机数据不变（分组随收藏一起导入） */
@@ -197,6 +208,11 @@ object UserBackup {
         } else {
             0
         }
-        return Stats(favorites, progress, groups, settings)
+        val sources = if (options.sources) {
+            SourceConfigBackup.apply(context, backup.sourceSettingsJson)
+        } else {
+            0
+        }
+        return Stats(favorites, progress, groups, settings, sources)
     }
 }

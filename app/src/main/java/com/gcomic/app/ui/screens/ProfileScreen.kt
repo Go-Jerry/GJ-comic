@@ -144,7 +144,12 @@ fun ProfileScreen(
                 toast(context, "导出失败，请换一个目录再试")
             } else {
                 val stats = UserBackup.counts(context)
-                toast(context, "已导出：收藏 ${stats.favorites} 项 · 进度 ${stats.progress} 本（含各本已读章节记录） · 分组 ${stats.groups} 个 · 用户设置已一并写入")
+                // Toast 在 Android 12+ 最多显示两行，长文案会被截断，这里主动分行并压缩字数
+                toast(
+                    context,
+                    "已导出：收藏 ${stats.favorites} · 进度 ${stats.progress} · 分组 ${stats.groups}\n" +
+                        "含用户设置与图源配置（不含登录态）"
+                )
             }
         }
     }
@@ -322,8 +327,12 @@ fun ProfileScreen(
                     if (stats == null) {
                         toast(context, "导入失败，请确认备份文件是否完整")
                     } else {
-                        val settingsPart = if (stats.settings > 0) " · 设置 ${stats.settings} 项" else ""
-                        toast(context, "导入完成：收藏 ${stats.favorites} 项 · 进度 ${stats.progress} 本 · 分组 ${stats.groups} 个$settingsPart")
+                        // 合并模式下统计的是「新增」条数（+N 表示新写入），并保证每行不超过 Toast 单行宽度
+                        toast(
+                            context,
+                            "导入完成：收藏+${stats.favorites} · 进度+${stats.progress} · 分组 ${stats.groups}\n" +
+                                "设置 ${stats.settings} 项 · 图源配置 ${stats.sources} 项"
+                        )
                     }
                     pendingBackup = null
                 }
@@ -458,8 +467,10 @@ private fun ImportDialog(
     var importProgress by remember { mutableStateOf(true) }
     // 用户设置默认不导入：不勾选时本机设置保持原样
     var importSettings by remember { mutableStateOf(false) }
+    // 图源配置默认不导入：不勾选时本机脚本设置项保持原样
+    var importSources by remember { mutableStateOf(false) }
 
-    val nothingSelected = !importFavorites && !importProgress && !importSettings
+    val nothingSelected = !importFavorites && !importProgress && !importSettings && !importSources
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -514,6 +525,11 @@ private fun ImportDialog(
                     label = "同时导入用户设置",
                     onToggle = { importSettings = !importSettings }
                 )
+                CheckRow(
+                    checked = importSources,
+                    label = "导入图源配置（脚本设置项，不含登录态）",
+                    onToggle = { importSources = !importSources }
+                )
             }
         },
         confirmButton = {
@@ -525,7 +541,8 @@ private fun ImportDialog(
                             replace = replace,
                             favorites = importFavorites,
                             progress = importProgress,
-                            settings = importSettings
+                            settings = importSettings,
+                            sources = importSources
                         )
                     )
                     onDismiss()

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -135,7 +136,9 @@ fun WebPageScreen(
                     }) {
                         Icon(Icons.Filled.Refresh, contentDescription = "重新加载")
                     }
-                }
+                },
+                // Scaffold 已按状态栏处理顶部 inset，TopAppBar 再补一次会多出一段空白
+                windowInsets = WindowInsets(0, 0, 0, 0)
             )
         }
     ) { padding ->
