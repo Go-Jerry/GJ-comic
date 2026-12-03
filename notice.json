@@ -1,8 +1,9 @@
 {
-  "enabled": true,
-  "id": "test-20261203-notice",
-  "title": "公告测试",
-  "body": "这是一条用于验证远端公告链路的测试公告。\n点「知道了」后关闭，之后不再重复弹出。",
+  "_readme": "全局公告文件：App 启动时会拉取本文件（GitHub contents 接口实时读取）。把 enabled 改成 true 并修改 id/title/body 即可向所有已安装用户发送公告，无需发布新版本。id 变化才会当作新公告再次弹出；once=false 表示每次启动都弹。minVersionCode/maxVersionCode 为 0 表示不限制版本范围。只要装了 2.5.33 及以上版本的用户都会收到。",
+  "enabled": false,
+  "id": "2026-12-03-1",
+  "title": "公告",
+  "body": "这里填写公告正文，支持换行。",
   "linkLabel": "查看详情",
   "linkUrl": "",
   "once": true,

@@ -1,6 +1,7 @@
 package com.gcomic.app.data.notice
 
 import android.content.Context
+import android.util.Base64
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,11 +31,10 @@ data class Notice(
  * 公告中心：启动时从仓库固定文件拉取 notice.json，改文件即等同「发公告」，无需发版本。
  *
  * 设计要点：
- * - 直连静态文件，不依赖 GitHub API（API 有匿名限流），也就没有 token 成本；
- * - 多个镜像源顺序回退，国内环境优先 jsDelivr，失败再走 raw.githubusercontent；
- * - 每次请求带时间戳参数，绕过 CDN 缓存，保证当天改的公告当天生效；
+ * - 优先走 GitHub contents 接口（实时，无 CDN 缓存），失败再回退 raw / jsDelivr 静态直链；
  * - 任何异常都静默吞掉（公告失败绝不能影响启动体验）；
- * - 版本区间过滤：可选只对某段 versionCode 的客户端推送。
+ * - 版本区间过滤：可选只对某段 versionCode 的客户端推送；
+ * - once 机制：同一 id 只弹一次，避免每次都打扰。
  */
 object NoticeCenter {
 
@@ -46,14 +46,17 @@ object NoticeCenter {
     /** 仓库内固定文件路径（随代码一起托管，改它即发公告） */
     private const val FILE_PATH = "Go-Jerry/GJ-comic@main/notice.json"
 
+    /** GitHub contents 接口：实时读取，不做 CDN 缓存 */
+    private const val API_CONTENTS =
+        "https://api.github.com/repos/Go-Jerry/GJ-comic/contents/notice.json?ref=main"
+
     /**
-     * 镜像源，按顺序尝试。
-     * jsDelivr 国内可直连，但默认缓存较久 → 请求带 ts 参数强制区分 URL；
-     * raw.githubusercontent 作为兜底。
+     * 静态直链兜底源，按顺序尝试。
+     * raw.githubusercontent 缓存几分钟；jsDelivr 国内更稳但分支引用缓存较久。
      */
     private val SOURCES = listOf(
-        "https://cdn.jsdelivr.net/gh/$FILE_PATH",
-        "https://raw.githubusercontent.com/Go-Jerry/GJ-comic/main/notice.json"
+        "https://raw.githubusercontent.com/Go-Jerry/GJ-comic/main/notice.json",
+        "https://cdn.jsdelivr.net/gh/$FILE_PATH"
     )
 
     private const val TIMEOUT_SECONDS = 8L
@@ -118,6 +121,10 @@ object NoticeCenter {
     }.getOrNull()
 
     private suspend fun fetchFirstAvailable(): String? = withContext(Dispatchers.IO) {
+        // 1) GitHub contents 接口：不做 CDN 缓存，改完公告立即可见
+        fetchViaApi()?.let { return@withContext it }
+
+        // 2) 静态直链兜底
         val ts = System.currentTimeMillis()
         for (base in SOURCES) {
             val url = if (base.contains('?')) "$base&ts=$ts" else "$base?ts=$ts"
@@ -141,13 +148,35 @@ object NoticeCenter {
         null
     }
 
+    /** GitHub contents 接口：正文是 base64 包装的字符串 */
+    private fun fetchViaApi(): String? = runCatching {
+        val request = Request.Builder()
+            .url(API_CONTENTS)
+            .header("Accept", "application/vnd.github+json")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                Log.w(TAG, "api failed ${response.code}")
+                return null
+            }
+            val text = response.body?.string().orEmpty()
+            val root = JSONObject(text)
+            if (!root.optString("encoding").equals("base64", ignoreCase = true)) return null
+            val encoded = root.optString("content")
+                .replace("\n", "")
+                .replace("\r", "")
+            if (encoded.isEmpty()) return null
+            String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
+        }
+    }.onFailure { Log.w(TAG, "api request failed: ${it.message}") }.getOrNull()
+
     /**
      * 解析 notice.json：
      * {
      *   "enabled": true,
      *   "id": "2026-12-03-1",
      *   "title": "标题",
-     *   "body": "正文，支持 \n 换行",
+     *   "body": "正文，支持换行符",
      *   "linkLabel": "去看看",
      *   "linkUrl": "https://...",
      *   "once": true,
