@@ -12,6 +12,10 @@ import android.webkit.JavascriptInterface
 import android.widget.Toast
 import com.gcomic.app.data.online.Http
 import com.gcomic.app.data.online.SourceCookieJar
+import com.gcomic.app.data.online.SourceLogin
+import com.gcomic.app.data.online.SourceReauth
+import com.gcomic.app.data.online.script.VeneraComicSource
+import com.gcomic.app.data.online.script.VeneraSources
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -26,6 +30,7 @@ import org.jsoup.nodes.Node
 import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
@@ -61,6 +66,9 @@ class VeneraHost(
 
     /** 节点 id 生成器（jsoup 节点没有身份，这里自己发号） */
     private val nodeIds = AtomicLong(1L)
+
+    /** uuid 序列号，供脚本 createUuid() 生成递增的 clock-seq */
+    private val uuidSeq = AtomicLong(1L)
     private val nodes = ConcurrentHashMap<Long, Node>()
 
     private class DocHolder(val doc: Document)
@@ -91,6 +99,8 @@ class VeneraHost(
         "http" -> http(msg)
         "convert" -> convert(msg)
         "random" -> random(msg)
+        // 脚本 createUuid() 依赖：返回标准 uuid 字符串（带引号，脚本侧会 JSON.parse）
+        "uuid" -> JSONObject.quote(newUuid())
         "cookie" -> cookie(msg)
         "html" -> html(msg)
         "log" -> {
@@ -109,7 +119,23 @@ class VeneraHost(
             "null"
         }
         "load_setting" -> prefs(msg.optString("key")).getString("s_" + msg.optString("setting_key"), null) ?: "null"
-        "isLogged" -> "false"
+        // 设置项写入：与 load_setting 保持同一存储格式（JSON 字面量，字符串带引号），
+        // 写入后脚本再次 loadSetting() 即可读回新值；传 null 表示清除、回落到脚本默认值
+        "save_setting" -> {
+            val sourceKey = msg.optString("key")
+            val settingKey = msg.optString("setting_key")
+            val edit = prefs(sourceKey).edit()
+            if (settingKey.isBlank() || msg.isNull("value")) {
+                edit.remove("s_$settingKey")
+            } else {
+                edit.putString("s_$settingKey", JsonSafe.of(msg.opt("value")))
+            }
+            edit.apply()
+            "null"
+        }
+        // 登录态：脚本传的是脚本 key，App 登录记录挂在图源 id 上，需先反查 id（见 isLoggedOf）。
+        // 返回值必须是裸 true/false —— 脚本侧 __host() 会 JSON.parse，带引号会变成字符串。
+        "isLogged" -> if (isLoggedOf(msg.optString("key"))) "true" else "false"
         "getLocale" -> "\"zh-CN\""
         "getPlatform" -> "\"android\""
         "getClipboard" -> JSONObject.quote(clipboardText())
@@ -119,7 +145,8 @@ class VeneraHost(
         }
         "UI" -> ui(msg)
         "delay" -> "null"
-        "compute" -> throw IllegalStateException("该图源依赖 compute 多线程脚本，当前版本暂不支持")
+        // compute 不经过宿主：venera_runtime.js 末尾用本地实现覆盖了官方版本，直接在本引擎执行。
+        // 宿主的 WebView worker 需要回主线程，而主线程此时正同步等待本次 JS 调用，会互相卡死。
         else -> throw IllegalStateException("不支持的宿主方法：$method")
     }
 
@@ -136,19 +163,13 @@ class VeneraHost(
         val wantBytes = msg.optBoolean("bytes", false)
         val data = msg.opt("data")
 
-        val builder = Request.Builder().url(url)
+        // 脚本自己给的请求头：401 重登后要按新 token 改写，所以先存成可改的 Map 而不是直接塞进 Builder
+        var headers = LinkedHashMap<String, String>()
         headersObj?.let { h ->
             h.keys().forEach { k ->
                 val v = h.optString(k)
-                if (v.isNotEmpty()) builder.header(k, v)
+                if (v.isNotEmpty()) headers[k] = v
             }
-        }
-        // 应用内已登录的 Cookie（登录页产生）同样要带给脚本请求，否则登录态对脚本图源不可见
-        if (headersObj == null || !headersObj.keys().asSequence().any { it.equals("cookie", true) }) {
-            val loginCookie = url.toHttpUrlOrNull()?.let { u ->
-                SourceCookieJar.loadForRequest(u).joinToString("; ") { "${it.name}=${it.value}" }
-            }
-            if (!loginCookie.isNullOrBlank()) builder.header("Cookie", loginCookie)
         }
         val bodyBytes: ByteArray? = JsonSafe.bytesOf(data)
         val formSource: JSONObject? = data as? JSONObject
@@ -159,9 +180,43 @@ class VeneraHost(
             )
             else -> null
         }
-        builder.method(method, body)
 
-        val resp = scriptClient.newCall(builder.build()).execute()
+        // 按当前 URL 与请求头建请求；重登后 token 变了，需要用同一套逻辑再建一次
+        fun buildRequest(reqUrl: String): Request {
+            val builder = Request.Builder().url(reqUrl)
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            // 应用内已登录的 Cookie（登录页产生）同样要带给脚本请求，否则登录态对脚本图源不可见
+            if (headers.keys.none { it.equals("cookie", true) }) {
+                val loginCookie = reqUrl.toHttpUrlOrNull()?.let { u ->
+                    SourceCookieJar.loadForRequest(u).joinToString("; ") { "${it.name}=${it.value}" }
+                }
+                if (!loginCookie.isNullOrBlank()) builder.header("Cookie", loginCookie)
+            }
+            return builder.method(method, body).build()
+        }
+
+        var currentUrl = url
+        var resp = scriptClient.newCall(buildRequest(currentUrl)).execute()
+
+        // 登录态过期（401）自动重登：脚本把 token 存在自己的闭包里，重登只更新站点存储，
+        // 所以必须把请求里出现的旧 token 换成新 token 再重发一次，否则重发仍是过期票据。
+        if (resp.code == 401 && !SourceReauth.isReauthRunning()) {
+            Log.i("GComicVenera", "脚本请求 401 $currentUrl，尝试自动重登")
+            val sourceId = SourceReauth.sourceIdFor(currentUrl)
+            val oldToken = sourceId?.let { SourceReauth.scriptToken(appContext, it) }
+            if (sourceId != null && oldToken != null && SourceReauth.reauth(appContext, sourceId)) {
+                val newToken = SourceReauth.scriptToken(appContext, sourceId)
+                if (newToken != null && newToken != oldToken) {
+                    headers = LinkedHashMap<String, String>().also { m ->
+                        headers.forEach { (k, v) -> m[k] = v.replace(oldToken, newToken) }
+                    }
+                    currentUrl = currentUrl.replace(oldToken, newToken)
+                }
+                resp.close()
+                resp = scriptClient.newCall(buildRequest(currentUrl)).execute()
+            }
+        }
+
         resp.use { r ->
             val out = JSONObject()
             out.put("status", r.code)
@@ -237,7 +292,9 @@ class VeneraHost(
                 val mac = Mac.getInstance(algo)
                 mac.init(SecretKeySpec(JsonSafe.bytesOf(msg.opt("key")) ?: ByteArray(0), algo))
                 val out = mac.doFinal(bytes ?: (text ?: "").toByteArray())
-                if (msg.optBoolean("isString", false)) JSONObject.quote(String(out, Charsets.UTF_8)) else b64(out)
+                // isString=true 表示脚本要的是十六进制字符串（Convert.hmacString），
+                // 直接按 UTF-8 解码原始摘要会产生乱码，进而被 OkHttp 拒绝为非法请求头。
+                if (msg.optBoolean("isString", false)) JSONObject.quote(hex(out)) else b64(out)
             }
             "aes-ecb" -> b64(aes("AES/ECB/PKCS5Padding", msg, null) ?: ByteArray(0))
             "aes-cbc" -> b64(
@@ -275,6 +332,25 @@ class VeneraHost(
             val input = JsonSafe.bytesOf(msg.opt("value")) ?: return null
             cipher.doFinal(input)
         }
+    }
+
+    /**
+     * 脚本侧 `createUuid()` 的宿主实现：生成 v1 风格（时间戳 + 序列号 + 随机节点）的 uuid 字符串。
+     * 部分源脚本（如 picacg）会把 uuid 去掉连字符当作 nonce 使用，因此必须返回标准 36 位字符串。
+     */
+    private fun newUuid(): String {
+        val ts = System.currentTimeMillis() * 10_000L + 0x01B21DD213814000L
+        val seq = uuidSeq.incrementAndGet()
+        val timeLow = ts and 0xFFFF_FFFFL
+        val timeMid = (ts ushr 32) and 0xFFFFL
+        val timeHi = ((ts ushr 48) and 0x0FFFL) or 0x1000L
+        val clockHigh = ((seq shr 8) and 0x3F) or 0x80
+        val clockLow = seq and 0xFF
+        val node = UUID.randomUUID().toString().replace("-", "").takeLast(12)
+        return String.format(
+            "%08x-%04x-%04x-%02x%02x-%s",
+            timeLow, timeMid, timeHi, clockHigh, clockLow, node
+        )
     }
 
     private fun random(msg: JSONObject): String = when (msg.optString("type")) {
@@ -476,6 +552,64 @@ class VeneraHost(
             ?: return
         cm.setPrimaryClip(android.content.ClipData.newPlainText("gjcomic", text))
     }
+
+    // ------------------------------------------------------------------ 登录态
+
+    /** 脚本 key -> 图源 id 的映射缓存（脚本 key 与 App 图源 id 未必一致，见 [resolveSourceId]） */
+    private val scriptIdCache = ConcurrentHashMap<String, String>()
+
+    /** 脚本用 saveData 落盘的登录凭证 key 白名单（picacg 用 token，其余脚本按常见命名兜底） */
+    private val SCRIPT_CREDENTIAL_KEYS = arrayOf("token", "access_token", "cookie", "cookies")
+
+    /**
+     * 脚本图源当前是否已登录。
+     *
+     * 脚本侧的 `isLogged` getter 传过来的是脚本 key（`this.key`，如 `baihehui`），而登录记录
+     * 在 [SourceLogin] 里按图源 id（如 `venera_baihehui`）保存，两者在自定义导入源上还可能不同，
+     * 所以要先反查图源 id 再做判定。
+     *
+     * 调用发生在 WebView 的 JavaBridge 线程，必须是同步返回：这里只读 SharedPreferences，
+     * 不做任何站点校验（那是 [com.gcomic.app.data.online.ComicSource.verifyLogin] 的异步职责）。
+     */
+    private fun isLoggedOf(scriptKey: String): Boolean {
+        if (scriptKey.isBlank()) return false
+        val id = scriptIdCache[scriptKey] ?: resolveSourceId(scriptKey)?.also { scriptIdCache[scriptKey] = it }
+        // ① 宿主侧：网页登录保存的 cookie / verified 记录
+        val hostLogged = id != null && runCatching { SourceLogin.isLoggedIn(appContext, id) }.getOrDefault(false)
+        // ② 脚本侧：脚本自己 saveData 的凭证（如 picacg 的 d_token）。两套存储互不感知，必须取并集，
+        //    否则脚本内账号密码登录成功后 isLogged 仍返回 false，脚本一律走未登录分支。
+        val scriptLogged = hasScriptCredential(scriptKey)
+        val logged = hostLogged || scriptLogged
+        // 真机排查用：脚本 key 与图源 id 不一致时，只看界面分不清是「确实没登录」还是「没映射上图源 id」
+        android.util.Log.d(
+            "GJVenera",
+            "isLogged scriptKey=$scriptKey id=${id ?: "未匹配"} host=$hostLogged script=$scriptLogged -> $logged"
+        )
+        return logged
+    }
+
+    /**
+     * 脚本是否持有登录凭证（读脚本自己的 `d_<key>` 数据）。
+     *
+     * 只认凭证类 key，不能用「存在任意 d_ 数据」来判：lanraragi 之类会把 categories / favorites
+     * 缓存也存进 `d_`，那样未登录也会被判成已登录。
+     */
+    private fun hasScriptCredential(scriptKey: String): Boolean = runCatching {
+        val p = prefs(scriptKey)
+        SCRIPT_CREDENTIAL_KEYS.any { key ->
+            val v = p.getString("d_$key", null)
+            // JsonSafe 写入的值带引号（如 "abc"），null 字面量表示已删除
+            !v.isNullOrBlank() && v != "null" && v != "\"\"" && v != "[]"
+        }
+    }.getOrDefault(false)
+
+    /** 按脚本 key 反查图源 id：内置源 `venera_<key>`，自定义源 `venera_<文件名>`，只能靠列表比对 */
+    private fun resolveSourceId(scriptKey: String): String? = runCatching {
+        (VeneraSources.builtIn(appContext) + VeneraSources.custom(appContext))
+            .filterIsInstance<VeneraComicSource>()
+            .firstOrNull { it.scriptKey == scriptKey }
+            ?.id
+    }.getOrNull()
 
     // ------------------------------------------------------------------ 数据存储
 

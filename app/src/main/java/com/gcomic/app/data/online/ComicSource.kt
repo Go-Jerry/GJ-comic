@@ -195,9 +195,8 @@ object Sources {
         TencentComicSource(),
         // 哔哩哔哩漫画：带站点下发的 buvid 风控 Cookie 后搜索 / 详情 / 推荐 / 评论匿名可用，章节与图片需登录
         BilibiliComicSource(),
-        // 哔咔漫画：接口需网页端私有签名（不逆向），改为后台离屏取数（PicaWeb）——由网页自己在页内
-        // 完成签名与鉴权，客户端只读网页读到的数据，界面仍是原生搜索结果 / 详情 / 阅读器
-        PicacomicSource(),
+        // v2.5.30：移除旧的「哔咔漫画」内置图源（网页版登录 / 离屏取数线路域名被污染，长期不可用）；
+        // 哔咔改由脚本图源「哔咔漫画（Picacg）」承接（App 内账号密码直连），避免列表里出现两个哔咔入口。
         PendingSource(
             id = "gzhman",
             name = "G站漫画",

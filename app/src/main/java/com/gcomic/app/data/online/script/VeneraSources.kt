@@ -135,6 +135,10 @@ object VeneraSources {
         fun ok(url: String): Boolean {
             val host = runCatching { java.net.URI(url).host.orEmpty().lowercase() }.getOrNull().orEmpty()
             if (host.isBlank()) return false
+            // 域名形状校验：脚本普遍用模板串拼域名（`https://${host}/...`），上面的正则会把
+            // `https://www.$`、`https://'`、`https://b.$` 这类残片当链接截出来。host 非空但不是站点，
+            // 一旦被当作 siteUrl，图片 Referer 落到垃圾域名、登录页也打不开站点。
+            if (!plausibleHost(host)) return false
             return ignored.none { host == it || host.endsWith(".$it") }
         }
         val candidates = ArrayList<Pair<String, String>>(8) // key 行文本 to url
@@ -159,6 +163,22 @@ object VeneraSources {
             .firstOrNull { ok(it) }
             ?: fallbackSiteUrl(assetPath)
     }.getOrElse { fallbackSiteUrl(assetPath) }
+
+    /**
+     * 域名形状是否可信：至少两段、只含字母数字与连字符、顶级域含字母；IPv4 单独放行。
+     *
+     * 脚本里的站点地址大多是模板串拼出来的，正则截取会得到 `www.$`、`'`、`b.$` 这类残片。
+     * 这类残片既不能当图片 Referer，也不能当登录页地址，统一在入口处挡掉。
+     * 登录配置推导 Cookie 归属域名时复用同一套判定，保证「能登录」与「能请求」口径一致。
+     */
+    fun plausibleHost(host: String): Boolean {
+        val h = host.trim().lowercase()
+        if (h.length < 4 || h.length > 253) return false
+        if (Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(h)) return true
+        if (!Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$").matches(h)) return false
+        val tld = h.substringAfterLast('.')
+        return tld.length >= 2 && tld.any { it.isLetter() }
+    }
 
     /** 脚本里完全没有站点 URL（域名是拼出来的）时，按脚本名兜底，保证 Referer 能用 */
     private fun fallbackSiteUrl(assetPath: String): String {

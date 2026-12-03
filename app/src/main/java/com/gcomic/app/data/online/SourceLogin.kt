@@ -575,23 +575,54 @@ object SourceLogin {
     private val dynamicSpecs = LinkedHashMap<String, Spec>()
     private var loadingDynamic = false
 
-    /** 由站点地址推导 Cookie 归属域名（含 www 变体） */
+    /** 动态配置是否已完整扫描过一遍（图源清单变化时由 [invalidateDynamic] 复位） */
+    private var dynamicLoaded = false
+
+    /** 由站点地址推导 Cookie 归属域名（含 www 变体）；域名不可信时返回空，避免生成打不开的登录入口 */
     private fun hostsOf(url: String): List<String> = runCatching {
         val host = java.net.URI(url).host.orEmpty().lowercase()
         if (host.isBlank()) emptyList()
+        else if (!com.gcomic.app.data.online.script.VeneraSources.plausibleHost(host)) emptyList()
         else listOf(host, host.removePrefix("www.")).distinct().filter { it.isNotBlank() }
     }.getOrElse { emptyList() }
+
+    /**
+     * 站点根首页：脚本里的站点地址常是 api / cdn / static 这类资源子域，直接当登录页打开会得到
+     * JSON、图片或 403。登录要落到站点主域首页，站内登录入口由登录窗口自动点开。
+     */
+    private fun siteRootOf(url: String): String = runCatching {
+        val uri = java.net.URI(url)
+        val host = uri.host.orEmpty().lowercase()
+        if (!com.gcomic.app.data.online.script.VeneraSources.plausibleHost(host)) return ""
+        val scheme = if (uri.scheme.equals("http", true)) "http" else "https"
+        val parts = host.split(".")
+        var i = 0
+        while (parts.size - i > 2) {
+            val head = parts[i]
+            val resource = head in setOf(
+                "api", "mapi", "cdn", "static", "assets", "asset", "img", "pic", "picacg",
+                "file", "files", "upload", "download", "res", "media", "ws", "socket", "s3", "oss"
+            ) || head.startsWith("cdn-") || head.startsWith("api-") ||
+                head.matches(Regex("^(img|pic|file|res)\\d+$"))
+            if (!resource) break
+            i++
+        }
+        val root = parts.drop(i).joinToString(".")
+        if (!com.gcomic.app.data.online.script.VeneraSources.plausibleHost(root)) "" else "$scheme://$root"
+    }.getOrElse { "" }
 
     /** 脚本源按站点地址生成的登录配置 */
     private fun dynamicSpecOf(source: ComicSource): Spec? {
         val site = (source as? com.gcomic.app.data.online.script.VeneraComicSource)?.siteUrl.orEmpty()
         if (site.isBlank()) return null
-        val hosts = hostsOf(site)
+        // 登录页统一用站点根首页：脚本声明的地址常常是接口/资源域，不能直接当登录页
+        val root = siteRootOf(site).ifBlank { site }
+        val hosts = hostsOf(root).ifEmpty { hostsOf(site) }
         if (hosts.isEmpty()) return null
         return Spec(
             id = source.id,
             name = source.name,
-            loginUrl = site,
+            loginUrl = root,
             cookieHosts = hosts,
             methodLabel = "站内网页登录",
             note = "该图源走站点网页登录：在登录窗口里用站点自己的账号登录一次，登录态（Cookie）保存后，" +
@@ -604,20 +635,35 @@ object SourceLogin {
     private fun ensureDynamic(context: Context?) {
         if (loadingDynamic) return
         val ctx = context ?: return
-        if (dynamicSpecs.isNotEmpty()) return
+        if (dynamicLoaded) return
         loadingDynamic = true
         try {
-            val sources = runCatching { com.gcomic.app.data.online.script.VeneraSources.builtIn(ctx) }
-                .getOrElse { emptyList() }
+            // 内置脚本源与用户自行导入的脚本源都要覆盖，否则自定义源在图源管理页没有登录入口
+            val sources = runCatching {
+                com.gcomic.app.data.online.script.VeneraSources.builtIn(ctx) +
+                    com.gcomic.app.data.online.script.VeneraSources.custom(ctx)
+            }.getOrElse { emptyList() }
             for (s in sources) {
                 if (spec(s.id) != null) continue
                 val d = dynamicSpecOf(s) ?: continue
                 dynamicSpecs[d.id] = d
             }
+            dynamicLoaded = true
+            android.util.Log.d(
+                "SourceLogin",
+                "脚本源登录配置：" + dynamicSpecs.size + " 个可登录 / 共 " + sources.size + " 个脚本源"
+            )
         } catch (_: Throwable) {
         } finally {
             loadingDynamic = false
         }
+    }
+
+    /** 图源清单变化（导入 / 删除自定义脚本）后作废动态登录配置，下次取用时重新登记 */
+    fun invalidateDynamic() {
+        if (loadingDynamic) return
+        dynamicSpecs.clear()
+        dynamicLoaded = false
     }
 
     /** 登录页取配置：原生图源走 [specs]，脚本源走按站点地址生成的兜底配置 */

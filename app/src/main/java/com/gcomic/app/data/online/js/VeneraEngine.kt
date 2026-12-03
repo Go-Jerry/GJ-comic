@@ -56,7 +56,9 @@ object VeneraEngine {
         val name: String,
         val version: String,
         val url: String,
-        val minAppVersion: String
+        val minAppVersion: String,
+        /** 脚本声明的设置项结构（JSON 数组，见 __GJ_settingsOf），没有设置项时为空数组 */
+        val settingsJson: String = "[]"
     )
 
     // ------------------------------------------------------------------ 初始化
@@ -202,6 +204,14 @@ object VeneraEngine {
     /** 一次加载多个脚本时先批量登记，后续按 key 直接取用 */
     fun cached(key: String): SourceMeta? = loaded[key]
 
+    /**
+     * 丢弃某个脚本的加载缓存，下次调用时重新执行脚本。
+     * 设置项变更后需要调用：脚本在 init() 阶段读到的设置值只有重跑脚本才会刷新。
+     */
+    fun invalidate(key: String) {
+        loaded.remove(key)
+    }
+
     private fun parseLoadResult(raw: String): SourceMeta? {
         val unescaped = runCatching {
             // evaluateJavascript 返回的是 JS 值序列化结果：字符串会被再包一层引号
@@ -222,7 +232,8 @@ object VeneraEngine {
             name = first.optString("name"),
             version = first.optString("version"),
             url = first.optString("url"),
-            minAppVersion = first.optString("minAppVersion")
+            minAppVersion = first.optString("minAppVersion"),
+            settingsJson = first.optJSONArray("settings")?.toString() ?: "[]"
         )
     }
 

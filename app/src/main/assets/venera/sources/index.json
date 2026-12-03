@@ -172,5 +172,12 @@
     "key": "manhuaba",
     "name": "漫吧",
     "version": "1.0.0"
+  },
+  {
+    "file": "picacg.js",
+    "key": "picacg",
+    "name": "哔咔漫画（Picacg）",
+    "version": "1.0.0"
   }
+
 ]

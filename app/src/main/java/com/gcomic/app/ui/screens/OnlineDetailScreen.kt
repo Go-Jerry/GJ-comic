@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -221,6 +222,9 @@ fun OnlineDetailScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                // 详情页内容已被根容器按状态栏 inset 整体下移（MainActivity 在该区域铺灰色条），
+                // TopAppBar 默认还会再补一次状态栏内边距，顶栏上方就会多出一条空白；这里显式归零。
+                windowInsets = WindowInsets(0, 0, 0, 0),
                 // 返回键右侧不再显示书名（书名已在页面头部信息区展示）
                 title = {},
                 navigationIcon = {

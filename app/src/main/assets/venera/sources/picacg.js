@@ -95,7 +95,7 @@ class Picacg extends ComicSource {
         return new Comic({
             id: comic._id,
             title: comic.title,
-            subTitle: comic.author,
+            subTitle: comic.author ?? '',
             cover: comic.thumb.fileServer + '/static/' + comic.thumb.path,
             tags: tags,
             description: `${comic.totalLikes ?? comic.likesCount} likes`,

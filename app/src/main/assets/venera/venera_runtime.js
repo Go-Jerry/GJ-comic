@@ -70,6 +70,11 @@ var setTimeout = function (callback, delay) { return __nativeTimeout(callback, d
 var setInterval = function (callback, delay) { return __nativeSetInterval(callback, delay); };
 
 /*
+ * compute 由本文件下方的 Venera 官方库定义：compute(func, ...args)，宿主侧串行执行。
+ * 宿主同时兼容 function/args 与早期的 script/input 两种字段。
+ */
+
+/*
 Venera JavaScript Library
 
 This library provides a set of APIs for interacting with the Venera app.
@@ -1109,10 +1114,31 @@ class ComicSource {
      * @returns {any}
      */
     loadSetting(key) {
-        return sendMessage({
+        var v = sendMessage({
             method: 'load_setting',
             key: this.key,
             setting_key: key
+        })
+        if (v === null || v === undefined) {
+            // GJ comic：宿主只返回用户已保存的值，未保存时回落到脚本自己声明的默认值
+            var def = this.settings && this.settings[key] ? this.settings[key].default : undefined
+            if (def !== undefined) return def
+        }
+        return v
+    }
+
+    /**
+     * save a setting with its key
+     * GJ comic：脚本侧改设置的通道，宿主写入后 loadSetting() 能立刻读回新值
+     * @param key {string}
+     * @param value {any}
+     */
+    saveSetting(key, value) {
+        return sendMessage({
+            method: 'save_setting',
+            key: this.key,
+            setting_key: key,
+            value: value === undefined ? null : value
         })
     }
 
@@ -1515,10 +1541,61 @@ function __GJ_load(code) {
             name: String(s.name || ''),
             version: String(s.version || ''),
             url: String(s.url || ''),
-            minAppVersion: String(s.minAppVersion || '')
+            minAppVersion: String(s.minAppVersion || ''),
+            // GJ comic：把脚本声明的设置项结构一并交给宿主，App 内才能画出「设置」界面
+            settings: __GJ_settingsOf(s)
         });
     }
     return JSON.stringify({ ok: err === null, error: err, sources: list });
+}
+
+/**
+ * 把脚本的 `settings` 声明整理成宿主可消费的数组：
+ * [{ key, label, type, default, options: [{ value, text }] }]
+ * 只保留可 JSON 序列化的字段，函数类校验器（validator）不参与序列化。
+ */
+function __GJ_settingsOf(s) {
+    var out = [];
+    try {
+        var defs = s && s.settings ? s.settings : null;
+        if (!defs || typeof defs !== 'object') return out;
+        var keys = Object.keys(defs);
+        for (var i = 0; i < keys.length; i++) {
+            var k = keys[i];
+            var d = defs[k];
+            if (!d || typeof d !== 'object') continue;
+            var opts = [];
+            if (Array.isArray(d.options)) {
+                for (var j = 0; j < d.options.length; j++) {
+                    var o = d.options[j];
+                    if (o === undefined || o === null) continue;
+                    if (typeof o !== 'object') {
+                        opts.push({ value: String(o), text: String(o) });
+                        continue;
+                    }
+                    var ov = o.value === undefined || o.value === null ? '' : String(o.value);
+                    var ot = o.text === undefined || o.text === null ? ov : String(o.text);
+                    opts.push({ value: ov, text: ot });
+                }
+            }
+            out.push({
+                key: String(k),
+                label: d.title === undefined || d.title === null ? String(k) : String(d.title),
+                type: d.type === undefined || d.type === null ? 'input' : String(d.type),
+                default: __GJ_jsonValue(d.default),
+                options: opts
+            });
+        }
+    } catch (e) { }
+    return out;
+}
+
+/** 默认值只保留 JSON 原生类型，函数 / 循环引用等一律丢弃 */
+function __GJ_jsonValue(v) {
+    if (v === undefined || v === null) return null;
+    var t = typeof v;
+    if (t === 'string' || t === 'number' || t === 'boolean') return v;
+    try { return JSON.parse(JSON.stringify(v)); } catch (e) { return null; }
 }
 
 function __GJ_get(key) {
@@ -1727,4 +1804,26 @@ function __GJ_loadB64(b64) {
 }
 function __GJ_callB64(callId, key, action, b64) {
     return __GJ_call(callId, key, action, __GJ_b64utf8(b64));
+}
+
+/* ==== GJ comic 后置：compute 本地实现 ==== */
+// Venera 官方 compute 要把脚本丢给宿主的多线程 worker 跑，而宿主的 WebView worker
+// 必须回到主线程执行，主线程此时正同步等本次 JS 调用返回，会互相卡死。
+// 这里改成在当前脚本引擎里直接执行：语义一致（返回 Promise），足够覆盖解密类需求。
+function compute(func, ...args) {
+    var fn;
+    try {
+        fn = eval('(' + String(func) + ')');
+    } catch (e) {
+        fn = eval(String(func));
+    }
+    if (typeof fn !== 'function') {
+        return Promise.reject(new Error('compute 脚本没有返回处理函数'));
+    }
+    var input = args.length <= 1 ? args[0] : args;
+    try {
+        return Promise.resolve(fn(input));
+    } catch (e) {
+        return Promise.reject(e);
+    }
 }

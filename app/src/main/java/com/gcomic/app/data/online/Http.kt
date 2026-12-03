@@ -116,6 +116,8 @@ object Http {
             .addInterceptor(revalidateInterceptor)
             .cache(Cache(File(context.cacheDir, HTTP_CACHE_DIR), HTTP_CACHE_BYTES))
             .appliedLooseTls()
+            // 哔咔官方域在本机会解析到不可达地址，这里只对 picacomic.com 做解析兜底
+            .dns(PicaDns)
             .build()
     }
 
@@ -127,6 +129,7 @@ object Http {
             .cookieJar(SourceCookieJar)
             .addInterceptor(revalidateInterceptor)
             .appliedLooseTls()
+            .dns(PicaDns)
             .build()
         client = created
         return created
@@ -252,14 +255,27 @@ object Http {
         putAll(extra)
     }
 
-    /** 各请求统一出口：限速后执行、非 2xx 抛 [SourceException]；[callTimeoutMs] > 0 时整体兜底超时 */
-    private fun execute(request: Request, callTimeoutMs: Long = 0L): ByteArray {
+    /**
+     * 各请求统一出口：限速后执行、非 2xx 抛 [SourceException]；[callTimeoutMs] > 0 时整体兜底超时。
+     *
+     * 401 处理：登录态过期时，若该站点有 App 内直连凭据（见 [SourceReauth]），先用本地账号密码重登一次，
+     * 再重发同一条请求。原生图源把票据放在 Cookie 里、由 [SourceCookieJar] 自动注入，
+     * 所以重发即可带上新票据；[allowReauth] = false 时不再重试，避免「重登成功但仍被拒」时无限循环。
+     */
+    private fun execute(request: Request, callTimeoutMs: Long = 0L, allowReauth: Boolean = true): ByteArray {
         val http = if (callTimeoutMs > 0L) {
             client().newBuilder().callTimeout(callTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS).build()
         } else {
             client()
         }
         return http.newCall(request).execute().use { resp ->
+            if (resp.code == 401 && allowReauth && !SourceReauth.isReauthRunning()) {
+                android.util.Log.i("GComicHttp", "401 ${request.url}，尝试自动重登")
+                if (SourceReauth.onUnauthorized(appContext, request.url.toString())) {
+                    android.util.Log.i("GComicHttp", "重登成功，重发原请求")
+                    return execute(request, callTimeoutMs, allowReauth = false)
+                }
+            }
             if (!resp.isSuccessful) {
                 android.util.Log.w("GComicHttp", "http ${resp.code} ${request.url}")
                 throw SourceException("请求失败：HTTP ${resp.code}")

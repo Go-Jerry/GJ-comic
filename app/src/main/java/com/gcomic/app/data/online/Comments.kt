@@ -89,14 +89,6 @@ object Comments {
             note = "公开评论接口，可查看与发表"
         ),
         CommentSource(
-            id = "picacomic",
-            name = "哔咔漫画",
-            available = true,
-            note = "网页版评论接口，未登录可读；发表走哔咔网页版登录态",
-            // 哔咔网页版评论列表接口不接受排序参数，只能按站点默认顺序（最新在前）
-            sortable = false
-        ),
-        CommentSource(
             id = "copymanga",
             name = "拷贝漫画",
             available = false,

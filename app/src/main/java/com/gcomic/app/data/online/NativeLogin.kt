@@ -55,6 +55,12 @@ object NativeLogin {
     /** KOMIIC 账号接口（venera 脚本 komiic.js 里用的同一个端点） */
     private const val KOMIIC_LOGIN = "https://komiic.com/api/login"
 
+    /** 哔咔账号接口（venera 脚本 picacg.js 里的同一个端点，需要 api-key 与签名头） */
+    private const val PICA_LOGIN = "https://picaapi.picacomic.com/auth/sign-in"
+    private const val PICA_API_KEY = "C69BAF41DA5ABD1FFEDC6D2FEA56B"
+    private const val PICA_SECRET =
+        "~d}\$Q7\$eIni=V)9\\RK/P.RM4;9[7|@/CA}b~OW!3?EV`:<>M7pddUBL5n|0/*Cn"
+
     /** 图源 id → 原生登录能力；没有列出的图源请走 WebView 兜底 */
     val providers: List<Provider> = listOf(
         Provider(
@@ -63,7 +69,7 @@ object NativeLogin {
             passwordLabel = "密码",
             methodLabel = "App 内账号密码直连",
             notice = "用再漫画自己的账号接口（account-api.zaimanhua.com/v1/login/passwd）在 App 内直接登录，" +
-                "不打开网页。密码只在本机做一次 MD5 后提交，不保存、不上传。"
+                "不打开网页。密码只在本机做一次 MD5 后提交；勾选「记住账号密码」时会加密保存在本机，仅用于登录态过期后自动重登。"
         ),
         Provider(
             sourceId = "venera_komiic",
@@ -73,6 +79,15 @@ object NativeLogin {
             notice = "用 KOMIIC 自己的登录接口（komiic.com/api/login）在 App 内直接登录，不打开网页。" +
                 "拿到的 token 直接写进脚本源存储，KOMIIC 脚本后续请求会自动带上。" +
                 "若提示连不上，说明本机网络到 komiic.com 不通（需要代理）。"
+        ),
+        Provider(
+            sourceId = "venera_picacg",
+            accountLabel = "账号 / 邮箱",
+            passwordLabel = "密码",
+            methodLabel = "App 内账号密码直连",
+            notice = "用哔咔自己的账号接口（picaapi.picacomic.com/auth/sign-in）在 App 内直接登录，不打开网页。" +
+                "拿到的 token 直接写进脚本源存储，Picacg 脚本后续请求会自动带上。" +
+                "该接口域在本机会被解析到不可达地址，App 已自动切到可用节点，不需要额外设置。"
         )
     )
 
@@ -96,6 +111,7 @@ object NativeLogin {
         return when (sourceId) {
             "zaimanhua" -> loginZaimanhua(context, acc, password)
             "venera_komiic" -> loginKomiic(context, acc, password)
+            "venera_picacg" -> loginPicacg(context, acc, password)
             else -> Result(false, "该图源没有可用的直连接口，请改用网页登录")
         }
     }
@@ -194,6 +210,84 @@ object NativeLogin {
             verified = true
         )
         return Result(true, "登录成功", account = account)
+    }
+
+    // ------------------------------------------------------------------ 哔咔（Picacg）
+    /**
+     * POST picaapi.picacomic.com/auth/sign-in
+     * JSON `{"email":..,"password":..}`，另需官方要求的 api-key / time / nonce / signature 头
+     * 成功 `{"code":200,"message":"success","data":{"token":"..."}}`
+     *
+     * 该接口域在本机会被解析到不可达地址（TCP 443 超时），连通性由 [PicaDns] 兜底。
+     * 拿到 token 后写进脚本源存储的 `d_token`，picacg.js 的 `this.isLogged` 与后续请求都会用上。
+     */
+    private suspend fun loginPicacg(context: Context, account: String, password: String): Result {
+        val path = "auth/sign-in"
+        val nonce = java.util.UUID.randomUUID().toString().replace("-", "")
+        val time = (System.currentTimeMillis() / 1000).toString()
+        val headers = mapOf(
+            "api-key" to PICA_API_KEY,
+            "accept" to "application/vnd.picacomic.com.v1+json",
+            "app-channel" to "3",
+            "authorization" to "",
+            "time" to time,
+            "nonce" to nonce,
+            "app-version" to "2.2.1.3.3.4",
+            "app-uuid" to "defaultUuid",
+            "image-quality" to "original",
+            "app-platform" to "android",
+            "app-build-version" to "45",
+            "Content-Type" to "application/json; charset=UTF-8",
+            "user-agent" to "okhttp/3.8.1",
+            "version" to "v1.5.4",
+            "signature" to picaSignature(path, nonce, time, "POST"),
+            "http_client" to "dart:io"
+        )
+        val payload = JSONObject().put("email", account).put("password", password).toString()
+        val body = runCatching {
+            Http.postJson(PICA_LOGIN, payload, headers)
+        }.getOrElse { e ->
+            val msg = e.message.orEmpty()
+            return if (msg.contains("HTTP 4")) {
+                Result(false, "账号或密码不对（哔咔接口返回 ${msg.replace("请求失败：", "")}）")
+            } else {
+                Result(false, "连不上哔咔登录接口：${msg.ifEmpty { "网络错误" }}")
+            }
+        }
+        val json = runCatching { JSONObject(body) }.getOrNull()
+            ?: return Result(false, "站点返回的不是可解析的登录结果，可能被网络拦截")
+        val token = json.optJSONObject("data")?.optString("token").orEmpty().trim()
+        if (token.isEmpty()) {
+            val msg = json.optString("message").trim()
+            return Result(false, msg.ifEmpty { "站点没有返回 token（账号或密码可能不对）" })
+        }
+        // 脚本里 ComicsSource.key = "picacg"，宿主按 `venera_src_<key>` + `d_<dataKey>` 存取；
+        // 只落 token，不落明文密码
+        context.getSharedPreferences("venera_src_picacg", Context.MODE_PRIVATE)
+            .edit().putString("d_token", JSONObject.quote(token)).apply()
+        SourceLogin.save(
+            context = context,
+            id = "venera_picacg",
+            cookie = "",
+            account = account,
+            verified = true
+        )
+        return Result(true, "登录成功", account = account)
+    }
+
+    /** 哔咔签名：HMAC-SHA256(key=站点内置密钥, data=小写的 path+time+nonce+method+apiKey) */
+    private fun picaSignature(path: String, nonce: String, time: String, method: String): String {
+        val data = (path + time + nonce + method.uppercase() + PICA_API_KEY).lowercase()
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(PICA_SECRET.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        val raw = mac.doFinal(data.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(raw.size * 2)
+        for (b in raw) {
+            val v = b.toInt() and 0xFF
+            if (v < 0x10) sb.append('0')
+            sb.append(Integer.toHexString(v))
+        }
+        return sb.toString()
     }
 
     private fun md5(text: String): String {

@@ -7,7 +7,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// release åŒ…ç”¨ keystore.properties é‡Œçš„ç­¾åé…ç½®ï¼›æ–‡ä»¶ä¸å­˜åœ¨æ—¶ï¼ˆä¾‹å¦‚æ¢æœºæ²¡æ‹·å›æ¥ï¼‰é€€ï¿½?debug ç­¾åï¿½?
+// release °üÓÃ keystore.properties ÀïµÄÇ©ÃûÅäÖÃ£»ÎÄ¼ş²»´æÔÚÊ±£¨ÀıÈç»»»úÃ»¿½»ØÀ´£©ÍË??debug Ç©Ãû??
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) {
@@ -16,9 +16,9 @@ val keystoreProps = Properties().apply {
 }
 val hasReleaseSigning = keystorePropsFile.exists()
 
-// GitHub API tokenï¼ˆå¯é€‰ï¼‰ï¼šä¼˜ï¿½?local.propertiesï¼Œå…¶æ¬¡ç¯å¢ƒå˜é‡ï¿½?
-// åªåœ¨æ„å»ºæœŸæ³¨ï¿½?BuildConfigï¼Œæºç é‡Œä¸å‡ºç°æ˜æ–‡ï¼›local.properties å·²åœ¨ .gitignore ä¸­æ’é™¤ï¼Œ
-// å› æ­¤æ¨é€å…¬å¼€ä»“åº“ä¸ä¼šå¸¦èµ° tokenã€‚ç•™ç©ºåˆ™è¿è¡Œæ—¶é™çº§ä¸ºæœªè®¤è¯è¯·æ±‚ï¼ˆé™é¢ 60 ï¿½?å°æ—¶ï¼‰ï¿½?
+// GitHub API token£¨¿ÉÑ¡£©£ºÓÅ??local.properties£¬Æä´Î»·¾³±äÁ¿??
+// Ö»ÔÚ¹¹½¨ÆÚ×¢??BuildConfig£¬Ô´ÂëÀï²»³öÏÖÃ÷ÎÄ£»local.properties ÒÑÔÚ .gitignore ÖĞÅÅ³ı£¬
+// Òò´ËÍÆËÍ¹«¿ª²Ö¿â²»»á´ø×ß token¡£Áô¿ÕÔòÔËĞĞÊ±½µ¼¶ÎªÎ´ÈÏÖ¤ÇëÇó£¨ÏŞ¶î 60 ??Ğ¡Ê±£©??
 val localPropsFile = rootProject.file("local.properties")
 val localProps = Properties().apply {
     if (localPropsFile.exists()) {
@@ -31,17 +31,17 @@ val githubToken: String = (
         ?: ""
     ).trim()
 
-// æ³¨å…¥çš„ä¸æ˜¯æ˜æ–‡ï¼Œè€Œæ˜¯ Base64 ç¼–ç åçš„ tokenï¿½?
-// Kotlin ä¼šæŠŠ Java å¸¸é‡ï¼ˆBuildConfig ï¿½?static final Stringï¼‰å†…è”åˆ° dex çš„å­—ç¬¦ä¸²å¸¸é‡æ± ï¼Œ
-// ç›´æ¥æ³¨å…¥æ˜æ–‡ç­‰äºï¿½?token åŸæ ·å†™è¿› APKï¼Œç”¨ strings/dexdump å°±èƒ½æŠ å‡ºæ¥ï¿½?
-// Base64 ï¿½?APK é‡Œä¸å†å‡ºï¿½?ghp_xxx è¿™ç§å¯è¯»ä¸²ï¼Œè¿è¡Œæ—¶ç”± GithubAuth è§£ç è¿˜åŸï¿½?
+// ×¢ÈëµÄ²»ÊÇÃ÷ÎÄ£¬¶øÊÇ Base64 ±àÂëºóµÄ token??
+// Kotlin »á°Ñ Java ³£Á¿£¨BuildConfig ??static final String£©ÄÚÁªµ½ dex µÄ×Ö·û´®³£Á¿³Ø£¬
+// Ö±½Ó×¢ÈëÃ÷ÎÄµÈÓÚ??token Ô­ÑùĞ´½ø APK£¬ÓÃ strings/dexdump ¾ÍÄÜ¿Ù³öÀ´??
+// Base64 ??APK Àï²»ÔÙ³ö??ghp_xxx ÕâÖÖ¿É¶Á´®£¬ÔËĞĞÊ±ÓÉ GithubAuth ½âÂë»¹Ô­??
 val githubTokenEncoded: String = if (githubToken.isEmpty()) {
     ""
 } else {
     Base64.getEncoder().encodeToString(githubToken.toByteArray(Charsets.UTF_8))
 }
 
-// BuildConfig å­—æ®µï¿½?Java å­—ç¬¦ä¸²å­—é¢é‡ï¼Œåæ–œæ ä¸å¼•å·å¿…é¡»è½¬ä¹‰ï¼Œå¦åˆ™å€¼é‡Œå‡ºç°è¿™äº›å­—ç¬¦ä¼šç¼–è¯‘å¤±ï¿½?
+// BuildConfig ×Ö¶Î??Java ×Ö·û´®×ÖÃæÁ¿£¬·´Ğ±¸ÜÓëÒıºÅ±ØĞë×ªÒå£¬·ñÔòÖµÀï³öÏÖÕâĞ©×Ö·û»á±àÒëÊ§??
 fun javaStringLiteral(raw: String): String =
     "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
@@ -54,11 +54,11 @@ android {
         applicationId = "com.gcomic.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 159
-        versionName = "2.5.25"
+        versionCode = 166
+        versionName = "2.5.31"
 
-        // æ›´æ–°æ¨¡å—è¯»å– GitHub API ç”¨ã€‚å€¼æ˜¯ Base64 ç¼–ç ï¿½?tokenï¼ˆæ„å»ºæœŸï¿½?local.properties è¯»å–ï¼‰ï¼Œ
-        // ä¸æ˜¯æ˜æ–‡ï¼Œé¿ï¿½?token ä»¥å¯è¯»å­—ç¬¦ä¸²è½åœ¨ APK é‡Œï¼›ç©ºå­—ç¬¦ä¸²è¡¨ç¤ºæœªé…ç½®ï¼Œè¿è¡Œæ—¶é™çº§ä¸ºæœªè®¤è¯è¯·æ±‚ï¿½?
+        // ¸üĞÂÄ£¿é¶ÁÈ¡ GitHub API ÓÃ¡£ÖµÊÇ Base64 ±àÂë??token£¨¹¹½¨ÆÚ??local.properties ¶ÁÈ¡£©£¬
+        // ²»ÊÇÃ÷ÎÄ£¬±Ü??token ÒÔ¿É¶Á×Ö·û´®ÂäÔÚ APK Àï£»¿Õ×Ö·û´®±íÊ¾Î´ÅäÖÃ£¬ÔËĞĞÊ±½µ¼¶ÎªÎ´ÈÏÖ¤ÇëÇó??
         buildConfigField("String", "GITHUB_TOKEN", javaStringLiteral(githubTokenEncoded))
     }
 
@@ -91,12 +91,12 @@ android {
     }
     buildFeatures {
         compose = true
-        // æ›´æ–°æ¨¡å—è¦ç”¨ BuildConfig.GITHUB_TOKENï¼ˆæ„å»ºæœŸï¿½?local.properties æ³¨å…¥ï¿½?
+        // ¸üĞÂÄ£¿éÒªÓÃ BuildConfig.GITHUB_TOKEN£¨¹¹½¨ÆÚ??local.properties ×¢Èë??
         buildConfig = true
     }
-    // å•å…ƒæµ‹è¯•è·‘åœ¨æ™®ï¿½?JVM ä¸Šï¼Œæ²¡æœ‰ Android è¿è¡Œæ—¶ï¼ˆä¸èƒ½ç”¨çœŸå®å®ï¿½?/ èµ„æº / åŸç”Ÿæ–¹æ³•ï¼‰ï¼Œ
-    // isReturnDefaultValues = true ï¿½?android.jar é‡Œçš„æ–¹æ³•è¿”å›é»˜è®¤å€¼ï¼Œè€Œä¸æ˜¯æŠ› "not mocked"ï¿½?
-    // ä¾èµ–çœŸå® Android è¡Œä¸ºçš„é€»è¾‘è¯·åœ¨çœŸæœº / æ¨¡æ‹Ÿå™¨ä¸ŠéªŒè¯ï¿½?
+    // µ¥Ôª²âÊÔÅÜÔÚÆÕ??JVM ÉÏ£¬Ã»ÓĞ Android ÔËĞĞÊ±£¨²»ÄÜÓÃÕæÊµÊµ??/ ×ÊÔ´ / Ô­Éú·½·¨£©£¬
+    // isReturnDefaultValues = true ??android.jar ÀïµÄ·½·¨·µ»ØÄ¬ÈÏÖµ£¬¶ø²»ÊÇÅ× "not mocked"??
+    // ÒÀÀµÕæÊµ Android ĞĞÎªµÄÂß¼­ÇëÔÚÕæ»ú / Ä£ÄâÆ÷ÉÏÑéÖ¤??
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
@@ -115,14 +115,14 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.navigation:navigation-compose:2.7.7")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    // Venera è„šæœ¬å›¾æºï¿½?HTML è§£ææ¡¥ï¼ˆHtmlDocument / HtmlElement ï¿½?querySelector è¯­ä¹‰ï¿½?
+    // Venera ½Å±¾Í¼Ô´??HTML ½âÎöÇÅ£¨HtmlDocument / HtmlElement ??querySelector ÓïÒå??
     implementation("org.jsoup:jsoup:1.17.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
-    // å•å…ƒæµ‹è¯•è·‘åœ¨ JVM ä¸Šï¼Œéœ€è¦ç”¨ï¿½?JUnit / åç¨‹æµ‹è¯•ï¿½?
+    // µ¥Ôª²âÊÔÅÜÔÚ JVM ÉÏ£¬ĞèÒªÓÃ??JUnit / Ğ­³Ì²âÊÔ??
     testImplementation("junit:junit:4.13.2")
-    // JVM å•æµ‹é‡Œæ²¡ï¿½?org.jsonï¼ˆAndroid çš„å®ç°åœ¨ android.jar é‡Œã€ä¸”åªæ˜¯ç©ºå£³ï¼‰ï¼Œè¿™é‡Œè¡¥çœŸå®å®ç°ï¿½?
-    // ç‰ˆæœ¬ï¿½?Android ä¾§è¡Œä¸ºä¿æŒä¸€è‡´ï¼Œç”¨å¸¸ç”¨ç¨³å®šç‰ˆï¿½?
+    // JVM µ¥²âÀïÃ»??org.json£¨Android µÄÊµÏÖÔÚ android.jar Àï¡¢ÇÒÖ»ÊÇ¿Õ¿Ç£©£¬ÕâÀï²¹ÕæÊµÊµÏÖ??
+    // °æ±¾??Android ²àĞĞÎª±£³ÖÒ»ÖÂ£¬ÓÃ³£ÓÃÎÈ¶¨°æ??
     testImplementation("org.json:json:20240303")
 }
 

@@ -93,6 +93,18 @@ class VeneraComicSource(
         runCatching { context.assets.open(path).bufferedReader().use { it.readText() } }
             .getOrElse { throw SourceException("「$name」脚本缺失（$path）：${it.message}") }
 
+    /**
+     * 取脚本自报的源信息（含 settings 设置项结构），用于「图源设置」界面。
+     *
+     * 引擎里已有缓存就直接用；没有则先注入脚本。整个过程不抛异常：设置界面拿不到结构时
+     * 只是不显示设置入口，不应该让图源管理页崩掉。
+     */
+    suspend fun sourceMeta(): VeneraEngine.SourceMeta? {
+        VeneraEngine.cached(scriptKey)?.let { return it }
+        val code = runCatching { script() }.getOrElse { return null }
+        return runCatching { VeneraEngine.ensureSource(scriptKey, code) }.getOrNull()
+    }
+
     private suspend fun invoke(action: String, args: JSONObject = JSONObject()): JSONObject {
         val code = script()
         try {
@@ -148,7 +160,7 @@ class VeneraComicSource(
                     sourceId = id,
                     pathWord = pathWord,
                     title = title,
-                    author = c.optString("subtitle"),
+                    author = subTitleOf(c),
                     cover = c.optString("cover").let { absImage(it) },
                     theme = tagsOf(c),
                     brief = c.optString("description"),
@@ -172,13 +184,27 @@ class VeneraComicSource(
 
     // ------------------------------------------------------------------ 详情 / 章节
 
+    /** 脚本 Comic 对象字段为 subTitle；宿主桥接的 JSON 可能为 null，此处统一兜底并兼容大小写。 */
+    private fun subTitleOf(o: JSONObject): String {
+        val v = o.optString("subTitle").ifBlank { o.optString("subtitle") }
+        if (v.isNotBlank() && v != "null") return v
+        // 详情接口没有 subTitle，作者放在 tags 的 Author 里
+        val tags = o.optJSONObject("tags") ?: return ""
+        for (name in listOf("Author", "Author(s)", "作者")) {
+            val arr = tags.optJSONArray(name) ?: continue
+            val first = arr.optString(0)
+            if (first.isNotBlank()) return first
+        }
+        return ""
+    }
+
     override suspend fun detail(pathWord: String): OnlineComicDetail {
         val data = detailData(pathWord)
         val comic = OnlineComic(
             sourceId = id,
             pathWord = pathWord,
             title = data.optString("title"),
-            author = data.optString("subtitle"),
+            author = subTitleOf(data),
             cover = data.optString("cover").let { absImage(it) },
             theme = tagsOf(data),
             brief = data.optString("description"),
@@ -311,7 +337,7 @@ class VeneraComicSource(
                     RecommendItem(
                         id = cid,
                         title = title,
-                        subtitle = c.optString("subtitle"),
+                        subtitle = subTitleOf(c),
                         cover = c.optString("cover").let { absImage(it) }
                     )
                 )
@@ -440,7 +466,7 @@ class VeneraComicSource(
                     sourceId = id,
                     pathWord = pathWord,
                     title = c.optString("title").ifBlank { "未命名" },
-                    author = c.optString("subtitle"),
+                    author = subTitleOf(c),
                     cover = c.optString("cover").let { absImage(it) },
                     theme = tagsOf(c),
                     brief = c.optString("description")
@@ -524,6 +550,8 @@ class VeneraComicSource(
                 .ifBlank { "custom" }
             val target = File(dir, "$key.js")
             target.writeText(body)
+            // 图源清单变了：让按站点地址生成的登录配置重新登记一次，新脚本才有登录入口
+            com.gcomic.app.data.online.SourceLogin.invalidateDynamic()
             VeneraComicSource(
                 id = "venera_" + target.nameWithoutExtension,
                 name = meta.optString("name").ifBlank { target.nameWithoutExtension },
@@ -541,7 +569,11 @@ class VeneraComicSource(
             val names = listOf(source.scriptKey, source.id.removePrefix("venera_")).filter { it.isNotBlank() }
             names.forEach { name ->
                 val f = File(dir, "$name.js")
-                if (f.isFile) return f.delete()
+                if (f.isFile) {
+                    val deleted = f.delete()
+                    if (deleted) com.gcomic.app.data.online.SourceLogin.invalidateDynamic()
+                    return deleted
+                }
             }
             return false
         }

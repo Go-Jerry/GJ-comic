@@ -70,8 +70,12 @@ import com.gcomic.app.data.online.SourceLogin
 import com.gcomic.app.data.online.SourceStatus
 import com.gcomic.app.data.online.SourceStore
 import com.gcomic.app.data.online.script.VeneraComicSource
+import com.gcomic.app.data.online.js.VeneraSourceSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.gcomic.app.ui.components.*
 import androidx.compose.material3.CheckboxDefaults
@@ -113,6 +117,11 @@ fun SourceManagerScreen(
     val sourceItems = remember { SourceStore.visible(context).toMutableStateList() }
     var draggingId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(0f) }
+    // v2.5.30：拖动项中心的视口坐标（滚出屏幕时的兜底基准）与边缘自动滚动协程
+    var dragFingerY by remember { mutableStateOf(0f) }
+    // 手指累计位移（不参与滚动补偿），用来锁定拖动方向，避免滚动补偿让方向判断来回翻转
+    var dragPointerY by remember { mutableStateOf(0f) }
+    var dragScrollJob by remember { mutableStateOf<Job?>(null) }
 
     // 图源增删 / 勾选 / 仓库变化后同步本地顺序；拖动进行中不同步，避免打断手势
     LaunchedEffect(revision, repoRevision) {
@@ -127,9 +136,76 @@ fun SourceManagerScreen(
     /** 松手落位：把当前顺序写入偏好并自增 revision，推荐 / 分类 / 搜索页下拉随即同步 */
     fun finishDrag() {
         val order = sourceItems.map { it.id }
+        dragScrollJob?.cancel()
+        dragScrollJob = null
         draggingId = null
         dragOffset = 0f
+        dragPointerY = 0f
         SourceStore.saveOrder(context, order)
+    }
+
+    /**
+     * 与相邻图源行比较中线：拖动项中心越过邻居中线即交换，做到跟手不跳。
+     * 交换后把 [dragOffset] 反向补上邻居行高，使条目视觉位置不突变。
+     */
+    fun reorderStep() {
+        val id = draggingId ?: return
+        var index = sourceItems.indexOfFirst { it.id == id }
+        if (index < 0) return
+        var guard = 0
+        while (guard++ < 8) {
+            val info = listState.layoutInfo
+            val me = info.visibleItemsInfo.firstOrNull { it.key == id } ?: break
+            val centerY = me.offset + me.size / 2f + dragOffset
+            val step = if (dragPointerY < 0f) -1 else 1
+            val neighbourId = sourceItems.getOrNull(index + step)?.id ?: break
+            val neighbour = info.visibleItemsInfo.firstOrNull { it.key == neighbourId } ?: break
+            val crossed =
+                if (step > 0) centerY > neighbour.offset + neighbour.size / 2f
+                else centerY < neighbour.offset + neighbour.size / 2f
+            if (!crossed) break
+            val moved = sourceItems[index]
+            sourceItems[index] = sourceItems[index + step]
+            sourceItems[index + step] = moved
+            dragOffset += if (step > 0) -neighbour.size.toFloat() else neighbour.size.toFloat()
+            index += step
+        }
+    }
+
+    /**
+     * v2.5.30：拖动期间持续检测拖动项是否贴住列表上下边缘，贴边就以与越界距离成正比的速度滚动列表，
+     * 从而把条目拖到当前屏幕之外（跨页）。用手指停止移动时也持续滚动，不再依赖手势事件驱动。
+     */
+    fun startEdgeAutoScroll() {
+        dragScrollJob?.cancel()
+        dragScrollJob = scope.launch {
+            while (isActive) {
+                delay(16)
+                val id = draggingId ?: break
+                // 先用上一帧的最新布局校正顺序，再决定是否滚动
+                reorderStep()
+                val info = listState.layoutInfo
+                // 直接用手指的视口坐标判定贴边：条目中心相对手指有偏差，用它判定会明显滞后
+                val centerY = dragFingerY
+                // 边缘感应区按视口高度取比例：手指拖到屏幕上下沿附近就算贴边，不必精确压到列表端点
+                val viewport = (info.viewportEndOffset - info.viewportStartOffset).toFloat()
+                // 上边缘感应区放宽一些：列表顶部到状态栏之间还有标题/按钮区，手指贴到最上沿时
+                // 拖动项的视口坐标仍离顶端较远，感应区太小会拖不动
+                val topEdge = info.viewportStartOffset + (viewport * 0.26f).coerceIn(120f, 420f)
+                val bottomEdge = info.viewportEndOffset - (viewport * 0.18f).coerceIn(80f, 280f)
+                // 越界越深滚得越快，单帧最多 44px（约 2700px/s，一秒多滚一屏半），够跨页又不至于甩飞
+                val delta = when {
+                    centerY < topEdge -> -(((topEdge - centerY) * 0.45f).coerceIn(8f, 44f))
+                    centerY > bottomEdge -> ((centerY - bottomEdge) * 0.45f).coerceIn(8f, 44f)
+                    else -> 0f
+                }
+                if (delta == 0f) continue
+                val consumed = listState.scrollBy(delta)
+
+                // 列表滚动会让拖动项跟着位移，这里反向补回，保证它始终贴在手指上
+                if (consumed != 0f) dragOffset += consumed
+            }
+        }
     }
 
     val repos = remember(repoRevision) { RepoStore.repos(context) }
@@ -151,6 +227,8 @@ fun SourceManagerScreen(
     var showAddRepo by remember { mutableStateOf(false) }
     var repoToDelete by remember { mutableStateOf<RepoStore.Repo?>(null) }
     var logoutTarget by remember { mutableStateOf<String?>(null) }
+    // 脚本图源设置面板：点「设置」时把图源与其设置项结构一起带出来，弹窗按结构生成控件
+    var settingsTarget by remember { mutableStateOf<Pair<VeneraComicSource, String>?>(null) }
 
     // 脚本图源导入（照 Venera「自行添加图源」：粘贴脚本或选 .js 文件，落盘即可用）
     var showScriptImport by remember { mutableStateOf(false) }
@@ -404,7 +482,9 @@ fun SourceManagerScreen(
                                 }
                             }
                             // 需要登录的图源：显示登录状态 + 登录 / 退出登录入口（删除模式下只做勾选，隐藏登录操作）
-                            val loginSpec = SourceLogin.spec(source.id)
+                            // 脚本源的登录配置按站点地址动态生成，这里必须用 specFor（含动态兜底）：
+                            // 用静态 spec 时只有四个写死配置的脚本源能看到登录入口，其余源登录态永远补不上
+                            val loginSpec = SourceLogin.specFor(context, source.id)
                             if (loginSpec != null && !deleteMode) {
                                 // 以 loginRevision 作为缓存键：登录 / 退出登录后（SourceLogin 自增版本号）
                                 // 这里必然重算，界面立即在「已登录」与「未登录」之间切换
@@ -459,6 +539,48 @@ fun SourceManagerScreen(
                                     }
                                 }
                             }
+                            // 脚本图源：脚本在自身声明了 settings 时，给出「设置」入口
+                            // （base_url / 图片质量 / 分流 / 收藏排序等，值存 s_<key>，见 VeneraSourceSettings）
+                            val scriptSource = source as? VeneraComicSource
+                            if (scriptSource != null && !deleteMode) {
+                                // 设置项结构要跑一次脚本才拿得到，这里异步取；取不到就当作该源没有设置项
+                                var settingsJson by remember(scriptSource.id) { mutableStateOf<String?>(null) }
+                                LaunchedEffect(scriptSource.id, settingsTarget) {
+                                    settingsJson = scriptSource.sourceMeta()?.settingsJson
+                                }
+                                val settingDefs = remember(settingsJson) {
+                                    VeneraSourceSettings.defs(settingsJson)
+                                }
+                                if (settingDefs.isNotEmpty()) {
+                                    val modified = remember(scriptSource.id, settingsTarget, settingDefs) {
+                                        VeneraSourceSettings.modifiedCount(
+                                            context,
+                                            scriptSource.scriptKey,
+                                            settingDefs
+                                        )
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = if (modified > 0) {
+                                                "已改 $modified 项"
+                                            } else {
+                                                "使用脚本默认设置"
+                                            },
+                                            fontSize = 11.sp,
+                                            color = if (modified > 0) Rdw.Green else Rdw.Gray
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        TextButton(
+                                            onClick = {
+                                                settingsJson?.let { settingsTarget = scriptSource to it }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(30.dp)
+                                        ) { Text("设置", fontSize = 12.sp) }
+                                    }
+                                }
+                            }
                         }
                         Checkbox(
                             checked = checked,
@@ -483,57 +605,21 @@ fun SourceManagerScreen(
                                         onDragStart = {
                                             draggingId = source.id
                                             dragOffset = 0f
+                                            dragPointerY = 0f
+                                            dragFingerY = listState.layoutInfo.visibleItemsInfo
+                                                .firstOrNull { it.key == source.id }
+                                                ?.let { it.offset + it.size / 2f } ?: 0f
+                                            // 拖动期间常驻一个滚动循环：手指停在边缘不动也能持续滚
+                                            startEdgeAutoScroll()
                                         },
                                         onDragEnd = { finishDrag() },
                                         onDragCancel = { finishDrag() },
                                         onDrag = { change, amount ->
                                             change.consume()
                                             dragOffset += amount.y
-                                            var index = sourceItems.indexOfFirst { it.id == source.id }
-                                            if (index < 0) return@detectDragGesturesAfterLongPress
-                                            // 与相邻图源行比较中线：拖动项中心越过邻居中线即交换，做到跟手不跳
-                                            var guard = 0
-                                            while (guard++ < 4) {
-                                                val itemsInfo = listState.layoutInfo
-                                                val me = itemsInfo.visibleItemsInfo
-                                                    .firstOrNull { it.key == source.id } ?: break
-                                                val centerY = me.offset + me.size / 2f + dragOffset
-                                                val step = if (dragOffset > 0f) 1 else -1
-                                                val neighbourId = sourceItems.getOrNull(index + step)?.id ?: break
-                                                val neighbour = itemsInfo.visibleItemsInfo
-                                                    .firstOrNull { it.key == neighbourId } ?: break
-                                                val crossed = if (step > 0) {
-                                                    centerY > neighbour.offset + neighbour.size / 2f
-                                                } else {
-                                                    centerY < neighbour.offset + neighbour.size / 2f
-                                                }
-                                                if (!crossed) break
-                                                sourceItems.removeAt(index)
-                                                sourceItems.add(index + step, source)
-                                                // 交换后补偿偏移，保证拖动项视觉位置不跳动
-                                                dragOffset += if (step > 0) {
-                                                    -neighbour.size.toFloat()
-                                                } else {
-                                                    neighbour.size.toFloat()
-                                                }
-                                                index += step
-                                            }
-                                            // 拖到列表上下边缘时自动滚动，便于把条目挪到屏幕外的位置
-                                            val moved = listState.layoutInfo.visibleItemsInfo
-                                                .firstOrNull { it.key == source.id }
-                                                ?: return@detectDragGesturesAfterLongPress
-                                            val fingerY = moved.offset + moved.size / 2f + dragOffset
-                                            val edgeTop = listState.layoutInfo.viewportStartOffset + 80f
-                                            val edgeBottom = listState.layoutInfo.viewportEndOffset - 80f
-                                            val scrollDelta = when {
-                                                fingerY < edgeTop -> -18f
-                                                fingerY > edgeBottom -> 18f
-                                                else -> 0f
-                                            }
-                                            if (scrollDelta != 0f) {
-                                                scope.launch { listState.scrollBy(scrollDelta) }
-                                                dragOffset -= scrollDelta
-                                            }
+                                            dragPointerY += amount.y
+                                            dragFingerY += amount.y
+                                            reorderStep()
                                         }
                                     )
                                 },
@@ -552,6 +638,16 @@ fun SourceManagerScreen(
             }
             }
         }
+    }
+
+    // 脚本图源设置面板：控件按脚本声明的 settings 动态生成，保存后引擎会丢弃该脚本缓存
+    settingsTarget?.let { (src, json) ->
+        VeneraSourceSettingsDialog(
+            sourceName = src.name,
+            scriptKey = src.scriptKey,
+            settingsJson = json,
+            onDismiss = { settingsTarget = null }
+        )
     }
 
     if (showAddRepo) {
@@ -657,7 +753,7 @@ fun SourceManagerScreen(
     }
 
     logoutTarget?.let { sourceId ->
-        val spec = SourceLogin.spec(sourceId)
+        val spec = SourceLogin.specFor(context, sourceId)
         AlertDialog(
             onDismissRequest = { logoutTarget = null },
             title = { Text("退出登录") },

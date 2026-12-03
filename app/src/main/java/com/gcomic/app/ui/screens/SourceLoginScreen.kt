@@ -2,6 +2,8 @@ package com.gcomic.app.ui.screens
 
 import android.annotation.SuppressLint
 import com.gcomic.app.data.online.NativeLogin
+import com.gcomic.app.data.online.SourceCredential
+import com.gcomic.app.data.online.SourceReauth
 import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -162,6 +165,9 @@ fun SourceLoginScreen(sourceId: String, onBack: () -> Unit) {
     // -------------------------- App 内直连登录（调站点账号接口，全程不出现网页）
     // 只对接口可确认的图源启用（见 NativeLogin.providers）；其余图源继续走下面的网页兜底。
     val natProvider = NativeLogin.providerFor(spec.id)
+    // 「记住账号密码」：勾上后登录态过期（站点回 401）会用本地凭据自动重登。
+    // 默认沿用上次的选择（本地已存凭据即为勾选状态），用户不勾就不保存任何密码。
+    var rememberCred by remember(spec.id) { mutableStateOf(SourceCredential.has(context, spec.id)) }
     var natBusy by remember(spec.id) { mutableStateOf(false) }
     var natTip by remember(spec.id) { mutableStateOf<String?>(null) }
     var natSubmitSeq by remember(spec.id) { mutableIntStateOf(0) }
@@ -396,8 +402,17 @@ fun SourceLoginScreen(sourceId: String, onBack: () -> Unit) {
                 "该源需网页登录：可点下方「改用网页登录」，或用顶部「导入登录态」粘贴浏览器 Cookie。"
             r.ok -> {
                 loggedIn = true
+                // 手动登录成功，清掉自动重登的失败冷却，让下一次 401 能立刻再试
+                SourceReauth.resetCooldown(spec.id)
+                // 勾了「记住账号密码」才保存（加密落盘）；取消勾选会清掉之前存下的凭据
+                val saved = if (rememberCred) {
+                    SourceCredential.save(context, spec.id, picaAccount, picaPassword)
+                } else {
+                    SourceCredential.clear(context, spec.id)
+                    false
+                }
                 picaPassword = ""
-                natTip = "登录成功"
+                natTip = if (saved) "登录成功，已记住账号密码（过期自动重登）" else "登录成功"
                 Toast.makeText(
                     context,
                     if (r.account.isBlank()) "已登录${spec.name}" else "已登录${spec.name}（${r.account}）",
@@ -1105,7 +1120,7 @@ fun SourceLoginScreen(sourceId: String, onBack: () -> Unit) {
                                 InfoDot(
                                     natProvider?.notice
                                         ?: ("登录后检索、详情、评论与阅读才能取到数据。\n" +
-                                            "账号密码只在本机提交给 ${spec.name} 网页版，不保存、不上传。")
+                                            "账号密码只在本机提交给 ${spec.name}，不上传到任何第三方；勾选「记住账号密码」才会加密保存在本机。")
                                 )
                             }
                             // 状态提示放在标题下方（滚动区内最显眼的位置）：登录失败时页面必须能直接
@@ -1161,6 +1176,29 @@ fun SourceLoginScreen(sourceId: String, onBack: () -> Unit) {
                                     }
                                 }
                             )
+                            if (natProvider != null) {
+                                // 自动重登的前提是本地能拿到账号密码：只对有直连接口的图源显示这一项
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = rememberCred,
+                                        onCheckedChange = { rememberCred = it },
+                                        enabled = !formBusy
+                                    )
+                                    Text(
+                                        "记住账号密码（过期自动重登）",
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Text(
+                                    "密码加密保存在本机，只在登录态过期时用于重登；不勾选则过期后需手动登录",
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Spacer(Modifier.height(16.dp))
                             Button(
                                 onClick = {
