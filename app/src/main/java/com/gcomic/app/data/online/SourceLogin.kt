@@ -388,6 +388,29 @@ object SourceLogin {
     /** 11 个提供账号登录的图源（7 个原生 + 4 个 Venera 脚本源，2026-11-27 移除快看 / SF 残留后核对）*/
     val specs: List<Spec> = listOf(
         Spec(
+            id = "copymanga",
+            name = "拷贝漫画",
+            loginUrl = "https://www.mangacopy.com/",
+            cookieHosts = listOf(
+                "mangacopy.com",
+                "copymanga.com",
+                "copy-manga.com",
+                "manga2026.xyz",
+                "copy202601.com",
+                "copy5000.com",
+                "copy4000.com"
+            ),
+            methodLabel = "App 内账号密码直连",
+            note = "拷贝漫画从 2026-12 起对未登录请求收紧风控：分类 / 搜索列表还能看，但详情与章节接口返回 code=210、章节列表为空。" +
+                "这里用拷贝漫画自己的账号接口（/api/v3/login，密码按站点规则做一次 base64(密码-1729) 编码）在 App 内直接登录，" +
+                "不打开网页、不需要扫码；登录成功后拿到的 token 会自动加到该图源所有接口请求的 authorization 头，" +
+                "退出登录时一并清除。账号需先在拷贝漫画官方 App 或官网注册。",
+            altUrls = listOf(
+                "https://www.mangacopy.com/",
+                "https://mangacopy.com/"
+            )
+        ),
+        Spec(
             id = "baozimh",
             name = "包子漫画",
             loginUrl = "https://cn.webmota.com/",
@@ -876,6 +899,8 @@ object SourceLogin {
      * 「未登录 + 登录」按钮，不会残留「退出登录」按钮
      */
     fun logout(context: Context, id: String) {
+        // 拷贝漫画的登录态是接口令牌（authorization: Token xxx），不在 Cookie 里，退出时单独清掉
+        if (id == "copymanga") CopymangaAuth.clear(context)
         ensureLoaded(context)
         spec(id)?.let { clearWebViewCookies(it) }
         saved.remove(id)

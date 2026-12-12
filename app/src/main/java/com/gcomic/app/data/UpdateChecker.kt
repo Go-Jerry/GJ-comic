@@ -101,17 +101,15 @@ object UpdateChecker {
     /**
      * 用户已看过该书（进入详情）后清掉「有更新」状态。
      *
-     * 只清更新状态与最近更新时间，不动 [ShelfOrder.onlinePinned]：
-     * 因更新置顶的位置保持不变，返回书架不会回弹。
+     * 只清更新状态，不动 [ShelfOrder.onlinePinned]，也不做位置锁定（v2.5.36 已取消位置锁定）：
+     * 打点记录让它按「刚刚操作过」参与第二层排序，不会回弹到手动排序的原始位置。
      */
     fun markSeen(context: Context, key: String) {
         ensureLoaded(context)
         if (key !in updatedKeys) return
         updatedKeys = updatedKeys - key
         persist()
-        // v2.5.20：只摘掉封面上的「有更新」标识——位置锁定保证这本书仍停在书架原位，
-        // 打点记录让它按「刚刚操作过」参与第二层排序，不会回弹到手动排序的原始位置
-        ShelfOrder.holdPosition(context, listOf(key))
+        // 打点记录让它按「刚刚操作过」参与第二层排序
         ShelfOrder.markOp(context, key)
     }
 
@@ -125,12 +123,12 @@ object UpdateChecker {
         val cleared = updatedKeys
         val count = cleared.size
         if (count == 0) return 0
-        // v2.5.20：仅清除书籍封面上的「有更新」标识。
+        // v2.5.36：仅清除书籍封面上的「有更新」标识。
         //   - 不删除「最近更新」中的记录：updateTimes 原样保留；
-        //   - 不改变书架排列位置：这批书登记为位置锁定，继续占据第一层原位。
+        //   - 排序：这批书不再位置锁定，逐本打点后落入第二层按时间排序（与 markSeen 行为一致）。
         updatedKeys = emptySet()
         persist()
-        ShelfOrder.holdPosition(context, cleared)
+        cleared.forEach { ShelfOrder.markOp(context, it) }
         return count
     }
 
@@ -144,12 +142,14 @@ object UpdateChecker {
         ensureLoaded(context)
         if (keys.isEmpty()) return 0
         val drop = keys.toSet()
-        val hit = drop.count { it in updatedKeys || it in updateTimes }
-        if (hit == 0) return 0
+        val affected = drop.filter { it in updatedKeys || it in updateTimes }
+        if (affected.isEmpty()) return 0
         updatedKeys = updatedKeys - drop
         updateTimes = updateTimes.filterKeys { it !in drop }
         persist()
-        return hit
+        // v2.5.36：被清除的书不做位置锁定，逐本打点后落入第二层按时间排序（与 markSeen 行为一致）
+        affected.forEach { ShelfOrder.markOp(context, it) }
+        return affected.size
     }
 
     fun hasUpdate(key: String): Boolean = key in updatedKeys

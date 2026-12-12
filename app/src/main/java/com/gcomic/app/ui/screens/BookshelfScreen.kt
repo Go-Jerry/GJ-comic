@@ -834,8 +834,6 @@ var groupTick by remember { mutableStateOf(0) }
                             onDragEnd = {
                                 dragOrder?.let { order ->
                                     ShelfOrder.saveOnlineOrder(context, order)
-                                    // 手动顺序优先：清空「因更新置顶」列表，避免下次检查到更新前顺序被覆盖
-                                    ShelfOrder.clearOnlinePinned(context)
                                     orderTick++
                                     Toast.makeText(context, "书架顺序已保存", Toast.LENGTH_SHORT).show()
                                 }
@@ -1635,8 +1633,6 @@ var groupTick by remember { mutableStateOf(0) }
             onSave = { list ->
                 ShelfOrder.saveLocalOrder(context, list.filter { it.section == 0 }.map { it.key })
                 ShelfOrder.saveOnlineOrder(context, list.filter { it.section == 1 }.map { it.key })
-                // 手动顺序优先：清空「因更新置顶」列表，避免下次检查到更新前顺序与用户设定冲突
-                ShelfOrder.clearOnlinePinned(context)
                 showSortDialog = false
                 Toast.makeText(context, "书架顺序已保存", Toast.LENGTH_SHORT).show()
             }

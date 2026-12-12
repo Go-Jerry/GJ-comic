@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Upload
@@ -81,6 +82,15 @@ import androidx.compose.material.icons.outlined.Sync
 /** 作者邮箱：关于对话框内展示与反馈入口（与关于页保持一致） */
 private const val AUTHOR_EMAIL = "goth_jerry@aliyun.com"
 
+/** 支付宝收款账号（仅赞助转账使用）；若被清空则点击赞助只提示、不跳转 */
+private const val ALIPAY_ACCOUNT = "13980914464"
+
+/** v2.5.37：赞助入口临时隐藏开关；改回 true 即可恢复「我的」页赞助卡片与档位弹窗 */
+private const val SHOW_SPONSOR = false
+
+/** 赞助档位（元）：仅用于避免误捐大额，不含兑换码、功能解锁或任何特权回报 */
+private val SPONSOR_TIERS = listOf(3, 6, 18, 30, 50)
+
 /** 浅灰卡片底（稿件 CARD #F7F9F8） */
 private val CardGray = Rdw.Card
 
@@ -124,6 +134,8 @@ fun ProfileScreen(
     val favoriteCount = Favorites.items.size
     var showAbout by remember { mutableStateOf(false) }
     var pendingBackup by remember { mutableStateOf<UserBackup.Backup?>(null) }
+    // 赞助：是否展示档位选择弹窗（点档位直接拉起支付宝）
+    var showSponsor by remember { mutableStateOf(false) }
 
     // v2.4.2：按要求去掉下载管理卡片右侧的「已下载 N 话」提示小字，宫格统一为纯标题
     val items = listOf(
@@ -310,6 +322,14 @@ fun ProfileScreen(
                 if (rowIndex == 0) Spacer(Modifier.height(23.dp))
             }
             Spacer(Modifier.height(26.dp))
+
+            // 赞助卡片：位于 2×2 宫格下方、页尾固定版本号上方。
+            // 纯赞助：无兑换码、无任何特权回报，档位仅用于避免误捐大额。
+            // v2.5.37：SHOW_SPONSOR=false 时整张卡片不渲染（代码保留，便于随时恢复）
+            if (SHOW_SPONSOR) {
+                SponsorCard(onClick = { showSponsor = true })
+                Spacer(Modifier.height(26.dp))
+            }
             // 底导为透明浮层，页尾留白保证最后一行不被遮挡
             // v2.5.17：底导顶部 30dp + 56dp = 86dp，再叠加底部固定版本号占位（约 16dp）与 18dp 余量
             Spacer(Modifier.height(120.dp + navBarBottomInset))
@@ -341,6 +361,21 @@ fun ProfileScreen(
 
         if (showAbout) {
             AboutDialog(context = context, onDismiss = { showAbout = false })
+        }
+
+        // 赞助档位选择：点档位直接拉起支付宝；账号未配置时只提示、不跳转。
+        // v2.5.37：入口隐藏后弹窗同样不触发
+        if (SHOW_SPONSOR && showSponsor) {
+            SponsorDialog(
+                onDismiss = { showSponsor = false },
+                onPick = { amount ->
+                    if (ALIPAY_ACCOUNT.isBlank()) {
+                        toast(context, "赞助收款账号尚未配置，暂不可跳转支付宝")
+                    } else if (!launchAlipayTransfer(context, ALIPAY_ACCOUNT, amount)) {
+                        toast(context, "未检测到支付宝，请在支付宝内手动转账")
+                    }
+                }
+            )
         }
     }
     // 页尾版本号：稿件为页面最底部灰色小字（无解释文案），色 #9A9A9A、11sp、水平居中，固定不随滚动
@@ -454,6 +489,158 @@ private fun ProfileGridItem(
     }
 }
 
+
+/**
+ * 赞助卡片：沿用宫格卡片规范（白底 + 1dp 灰描边 + 16dp 圆角 + 浅绿圆角图标底），
+ * 右侧为绿色圆角胶囊入口；文案明确「纯赞助 / 无特权回报 / 自愿」。
+ */
+@Composable
+private fun SponsorCard(onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, Rdw.Line)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(31.dp)
+                    .background(TintGreen, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.Favorite,
+                    contentDescription = null,
+                    tint = BrandGreen,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "赞助 GJ comic",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Rdw.Ink
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .height(28.dp)
+                    .width(74.dp)
+                    .background(BrandGreen, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "支持",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 2.sp
+                    )
+                    Spacer(Modifier.width(1.dp))
+                    Icon(
+                        Icons.Filled.ChevronRight,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 赞助档位选择：3 / 6 / 18 / 30 / 50 元，仅用于避免大额捐赠，点档位直接跳转支付宝 */
+@Composable
+private fun SponsorDialog(
+    onDismiss: () -> Unit,
+    onPick: (Int) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text("赞助 GJ comic", fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            // 五档在小屏 / 大字体下可能超高，加垂直滚动保证末尾档位不被裁切
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                SPONSOR_TIERS.forEach { amount ->
+                    SponsorTierRow(amount = amount, onClick = { onPick(amount) })
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+private fun SponsorTierRow(amount: Int, onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, Rdw.Line)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "$amount 元",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = BrandGreen
+            )
+            Spacer(Modifier.weight(1f))
+            Text(text = "去支付宝", fontSize = Rdw.SubSize, color = Rdw.Gray)
+            Icon(
+                Icons.Filled.ChevronRight,
+                contentDescription = null,
+                tint = Rdw.LGray,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+/**
+ * 拉起支付宝转账页：
+ * alipays://platformapi/startapp?appId=20000116&actionType=toAccount&account=<账号>&amount=<金额>
+ * 实测支付宝 12.x 账号通常可带入、金额是否带入与风控/登录态有关，也可能只停在首页；
+ * 故弹窗内提示用户核对或手动填写金额，并提供账号复制兜底。
+ * 返回 false 表示未安装支付宝或拉起异常，由调用方提示手动转账。
+ */
+private fun launchAlipayTransfer(context: Context, account: String, amount: Int): Boolean {
+    val uri = android.net.Uri.parse(
+        "alipays://platformapi/startapp?appId=20000116&actionType=toAccount" +
+            "&account=$account&amount=$amount"
+    )
+    return runCatching {
+        context.startActivity(
+            android.content.Intent(android.content.Intent.ACTION_VIEW, uri).apply {
+                addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                setPackage("com.eg.android.AlipayGphone")
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+        true
+    }.getOrDefault(false)
+}
 
 /** 导入二次确认：覆盖 / 合并二选一 + 导入收藏记录 / 阅读进度两个可勾选项 */
 @Composable

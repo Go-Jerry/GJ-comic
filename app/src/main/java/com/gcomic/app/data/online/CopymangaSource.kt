@@ -9,6 +9,48 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 
+/** 官方客户端下发的签名密钥（ASCII，HMAC-SHA256 的 key） */
+private const val AUTH_SECRET = "3af08590311032efe0660550a0563a53"
+
+/** 官方客户端固定上报的 umstring */
+private const val AUTH_UMSTRING = "b4c89ca4104ea9a97750314d791520ac"
+
+/**
+ * 生成 `x-auth-signature`：`hex(HMAC-SHA256(key = AUTH_SECRET, msg = 秒级时间戳))`。
+ * 与官方客户端 / venera 的 copy_manga.js 完全一致，时间戳随请求刷新。
+ */
+internal fun copymangaSign(timestamp: String): String {
+    val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+    mac.init(javax.crypto.spec.SecretKeySpec(AUTH_SECRET.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+    val digest = mac.doFinal(timestamp.toByteArray(Charsets.UTF_8))
+    val sb = StringBuilder(digest.size * 2)
+    for (b in digest) sb.append(String.format(java.util.Locale.US, "%02x", b))
+    return sb.toString()
+}
+
+/**
+ * 设备指纹：站方会校验这几个字段的格式（`deviceinfo` = `NNNNNNNV-NNNN`、`device` = `XXN.XXXXXX.XXX`、
+ * `pseudoid` = 16 位字母数字）。生成一次后本进程内复用，保持同一设备身份。
+ */
+private object CopymangaDevice {
+    private val rnd = java.util.Random()
+
+    val deviceInfo: String by lazy {
+        String.format(java.util.Locale.US, "%07dV-%04d", rnd.nextInt(9_000_000) + 1_000_000, rnd.nextInt(9_000) + 1_000)
+    }
+
+    val device: String by lazy {
+        fun alpha() = ('A' + rnd.nextInt(26))
+        fun digit() = ('0' + rnd.nextInt(10))
+        "${alpha()}${alpha()}${digit()}${alpha()}.${digit()}${digit()}${digit()}${digit()}${digit()}${digit()}.${digit()}${digit()}${digit()}"
+    }
+
+    val pseudoid: String by lazy {
+        val chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        (1..16).map { chars[rnd.nextInt(chars.length)] }.joinToString("")
+    }
+}
+
 /**
  * 单条线路的探测结论。抽成独立的顶层纯逻辑，方便用站方真实报文做单测覆盖。
  */
@@ -83,6 +125,14 @@ internal fun copymangaDetailUsable(text: String): Boolean {
     return json.optJSONObject("results")?.optJSONObject("comic") != null
 }
 
+/** 站方风控拦截：`code=210` + 提示升级/异常访问。线路连通但被限流，不代表线路失效 */
+internal fun copymangaIsRiskBlocked(text: String): Boolean {
+    val trimmed = text.trimStart()
+    if (!trimmed.startsWith("{")) return false
+    val json = runCatching { JSONObject(trimmed) }.getOrNull() ?: return false
+    return json.optInt("code", -1) == 210
+}
+
 /**
  * 解析 `/api/v3/system/network2` 下发的 API 节点。
  *
@@ -138,6 +188,11 @@ class CopymangaSource(
         // - api.copy202602.com：列表 total=0（空库），mapi.copy202602.com 与 mapi.copy-manga.com 直接 404
         // - mapi.hotmangasg.com / mapi.hotmangasd.com / mapi.hotmangasf.com：连接或 TLS 握手超时
         // 因此可达且有数据的线路排在前面，其余保留作节点发现来源，探测时会被判据自动淘汰。
+        // 2026-12-12 手机实测（同机同网络）：api.manga2026.xyz 在移动网络下 TLS 握手失败（curl 000），
+        // 但站方 network2 下发的 mapi 节点全链路可用（列表 total≈12.4 万、中文搜索、详情 results.comic、
+        // 章节 list 均正常），故把 mapi 节点提到最前，manga2026 保留给桌面/其它网络环境。
+        "https://mapi.fgjfghkk.club",
+        "https://mapi.elfgjfghkk.club",
         "https://api.manga2026.xyz",
         "https://api.copy202601.com",
         "https://api.copy5000.com",
@@ -176,17 +231,64 @@ class CopymangaSource(
     private val PLATFORM = "3"
     private val UA = "COPY/$APP_VERSION"
 
-    private val apiHeaders = mapOf(
+    /**
+     * 站方 2026-12 起对内容接口加了 `x-auth-signature` 校验（HMAC-SHA256，密钥随客户端下发）。
+     * 只带静态头时：列表接口照常返回数据，但详情接口会静默返回 `results=null`、
+     * 章节接口直接回纯文本 `error` —— 表现为「所有线路都探测不通」。
+     * 这里按官方客户端算法现算时间戳签名，并把设备指纹类字段补齐。
+     */
+    private val apiHeaders: Map<String, String>
+        get() = buildHeaders(CopymangaAuth.authorization())
+
+    /**
+     * 登录接口请求头：只按官方客户端最简一组字段（UA / 版本 / 平台 / webp / region）发。
+     * 登录接口对签名头、设备指纹头和旧票据都很敏感，多带反而会被站点 WAF 直接 403；
+     * 未登录时列表接口能正常 200，说明最简头部足以通过网关。
+     */
+    internal fun loginHeaders(): Map<String, String> = mapOf(
         "User-Agent" to UA,
         "Accept" to "application/json",
-        "source" to "copyApp",
-        "platform" to PLATFORM,
         "version" to APP_VERSION,
-        "versionCode" to APP_VERSION_CODE,
+        "platform" to PLATFORM,
         "webp" to "1",
-        "Referer" to "com.copymanga.app-$APP_VERSION",
-        "region" to "1"
+        "region" to "1",
+        "Content-Type" to "application/x-www-form-urlencoded"
     )
+
+    /** 线路候选池：App 内原生登录也要按同一顺序找可用线路 */
+    internal fun apiHosts(): List<String> = BASE_CANDIDATES
+
+    private fun buildHeaders(authorization: String): Map<String, String> {
+        val now = java.util.Calendar.getInstance()
+        val dt = String.format(
+            java.util.Locale.US,
+            "%04d.%02d.%02d",
+            now.get(java.util.Calendar.YEAR),
+            now.get(java.util.Calendar.MONTH) + 1,
+            now.get(java.util.Calendar.DAY_OF_MONTH)
+        )
+        val ts = (System.currentTimeMillis() / 1000L).toString()
+        val device = CopymangaDevice
+        return mapOf(
+            "User-Agent" to UA,
+            "Accept" to "application/json",
+            "source" to "copyApp",
+            "platform" to PLATFORM,
+            "version" to APP_VERSION,
+            "versionCode" to APP_VERSION_CODE,
+            "webp" to "1",
+            "Referer" to "com.copymanga.app-$APP_VERSION",
+            "region" to "1",
+            "deviceinfo" to device.deviceInfo,
+            "device" to device.device,
+            "pseudoid" to device.pseudoid,
+            "dt" to dt,
+            "authorization" to authorization,
+            "umstring" to AUTH_UMSTRING,
+            "x-auth-timestamp" to ts,
+            "x-auth-signature" to copymangaSign(ts)
+        )
+        }
 
     /** 图片请求头，供图片加载器复用 */
     override val imageHeaders = mapOf(
@@ -626,13 +728,10 @@ class CopymangaSource(
                             lastError = "站点维护中"
                         }
                         is ProbeResult.Unavailable -> {
-                            // 优先保留能说明问题的具体原因（HTTP 状态），「探测超时」只作兜底，免得把站方故障说成用户网络问题
-                            val prev = lastError
-                            lastError = when {
-                                result.reason != TIMEOUT_REASON -> result.reason
-                                prev != null && prev != TIMEOUT_REASON -> prev
-                                else -> result.reason
-                            }
+                            // 只保留「最有说明力」的失败原因：DNS 解析失败 / 探测超时属于个别域名的噪声，
+                            // 不能盖掉「详情接口无数据」「code=210」这类真正指向站方接口变化的原因，
+                            // 否则用户看到的是误导性的「线路域名无法解析」。
+                            if (reasonRank(result.reason) > reasonRank(lastError)) lastError = result.reason
                         }
                     }
                 }
@@ -680,11 +779,28 @@ class CopymangaSource(
         if (maintenanceHost != null) return MAINTENANCE_MESSAGE
         val reason = lastError.orEmpty()
         val httpCode = Regex("HTTP (\\d{3})").find(reason)?.groupValues?.get(1)
+        if (reason.contains("详情接口无数据")) {
+            return "拷贝漫画接口校验未通过（详情返回空数据），站点可能更新了客户端协议，请稍后重试，或在详情页切换其它图源"
+        }
         return if (httpCode != null) {
             "拷贝漫画站方接口暂时不可用（HTTP $httpCode），站点可能正在迁移域名或维护，请稍后重试，或在详情页切换其它图源"
         } else {
             "拷贝漫画连不上（${classifyReason(reason)}），请稍后重试或在详情页切换其它图源"
         }
+    }
+
+    /**
+     * 失败原因的「信息量」排序：数值越大越能说明问题。
+     * DNS 解析失败往往只发生在个别旧域名上（如已停用的 mapi.hotmangasg.com），
+     * 若让它盖掉「详情接口无数据」这类真正原因，用户会收到完全误导的提示。
+     */
+    private fun reasonRank(reason: String?): Int = when {
+        reason.isNullOrBlank() -> 0
+        reason == TIMEOUT_REASON -> 1
+        reason.contains("Unable to resolve host", ignoreCase = true) -> 2
+        reason.contains("timeout", ignoreCase = true) -> 2
+        reason.contains("Failed to connect", ignoreCase = true) -> 2
+        else -> 3
     }
 
     /** 把底层异常串归一成中文短句：既不让英文报错直接暴露给用户，也避免被通用错误映射二次改写 */
@@ -720,10 +836,13 @@ class CopymangaSource(
                     apiHeaders,
                     PROBE_CALL_TIMEOUT_MS
                 )
-                if (copymangaDetailUsable(detailText)) {
-                    ProbeResult.Available
-                } else {
-                    ProbeResult.Unavailable("详情接口无数据")
+                when {
+                    copymangaDetailUsable(detailText) -> ProbeResult.Available
+                    // code=210 是站方对「详情 / 代码库」接口的风控：线路本身通、搜索也正常，但详情拿不到数据。
+                    // 这类线路不能算可用（否则会被选中成为 activeBase，导致详情恒报 210），
+                    // 也不能整个淘汰掉——只跳过本轮，留给别的请求（如搜索）使用。
+                    copymangaIsRiskBlocked(detailText) -> ProbeResult.Unavailable("站点风控 code=210（详情接口被限制）")
+                    else -> ProbeResult.Unavailable("详情接口无数据")
                 }
             }
             CopymangaLineState.MAINTENANCE -> ProbeResult.Maintenance
@@ -788,11 +907,18 @@ class CopymangaSource(
 
     /** 带一次线路重试的接口请求；返回维护页 / 非数据页面时给出明确提示，不再抛 JSON 解析异常 */
     private suspend fun getJson(path: String): JSONObject = try {
-        parseJson(Http.getText(base() + path, apiHeaders))
+        val t1 = Http.getText(base() + path, apiHeaders)
+        android.util.Log.d("CopymangaDbg", "GET $path -> ${t1.take(500)}")
+        parseJson(t1)
     } catch (e: Exception) {
-        if (e is SourceException) throw e
+        if (e is SourceException) {
+            android.util.Log.d("CopymangaDbg", "ERR $path -> ${e.message}")
+            throw e
+        }
         invalidateBase()
-        parseJson(Http.getText(base() + path, apiHeaders))
+        val t2 = Http.getText(base() + path, apiHeaders)
+        android.util.Log.d("CopymangaDbg", "GET-retry $path -> ${t2.take(500)}")
+        parseJson(t2)
     }
 
     private fun parseJson(text: String): JSONObject {
@@ -846,7 +972,11 @@ class CopymangaSource(
         val code = json.optInt("code", -1)
         if (code != 200) {
             val msg = when (code) {
-                210 -> "触发站点风控，请稍后再试"
+                210 -> {
+                    // 当前线路的详情 / 代码库接口被站方风控：清掉缓存，让下一次请求改走其它线路
+                    invalidateBase()
+                    "当前线路被拷贝漫画站点限制（code=210），已切换其它线路，请重试"
+                }
                 -1 -> "接口返回格式异常"
                 else -> "接口错误（code=$code）"
             }

@@ -38,8 +38,9 @@ object ShelfOrder {
     /**
      * 「因更新置顶」的在线收藏 key（`OnlineComic.key` 原值，按置顶先后排列），持久化。
      *
-     * 与 [onlineOrder] 分开存放：检查到更新时把条目写入本列表最前，红点（更新状态）
-     * 被清除后本列表不变，因此条目仍停在原位置，不会回弹；只有用户手动排序保存顺序时才清空。
+     * 与 [onlineOrder] 分开存放：检查到更新时把条目写入本列表最前。v2.5.36 起红点（更新状态）
+     * 一旦被清除，该书立即离开第一层，改为按「最近操作」时间进入第二层排序；只有用户手动排序
+     * 保存顺序时才清空本列表。
      */
     var onlinePinned by mutableStateOf<List<String>>(emptyList())
         private set
@@ -57,11 +58,11 @@ object ShelfOrder {
     var onlineLastOps by mutableStateOf<Map<String, Long>>(emptyMap())
 
     /**
-     * 位置锁定（v2.5.20）：已经清掉「有更新」标识、但必须继续留在书架原位的收藏。
+     * 位置锁定（v2.5.20 引入、v2.5.36 起不再参与排序）：保留数据与读写接口，仅为兼容旧版已持久化的键值。
      *
-     * 「清除更新状态」只作用于封面角标：这些书不再显示更新标记，但仍在第一层占着原来的位置，
-     * 「最近更新」里的记录也不会被删除，书架不会出现条目跳动。
-     * 手动排序、取消收藏、重置置顶时一并解除，避免旧的锁定位置与新顺序打架。
+     * v2.5.36 排序规则：只有仍处于「有更新」状态的书留在第一层；取消更新状态的书一律带
+     * [markOp] 打点的时间戳进入第二层，不再靠位置锁定钉在原位，因此 [orderOnline] 已不再读取本列表。
+     * 手动排序、取消收藏、重置置顶时仍会一并解除，避免旧数据残留。
      */
     var onlineHold by mutableStateOf<List<String>>(emptyList())
         private set
@@ -258,13 +259,15 @@ object ShelfOrder {
      *   最近收藏」三类操作之一）视为同一等级，按时间**倒序**（越近越靠前）；没有任何时间戳的
      *   剩余收藏按 [base] 原顺序排在最后。
      *
-     * 因此取消某本书的更新状态后，它不再回到「有更新」块，而是带着 markSeen 打点的时间戳进入第二层，
-     * 按时间与其他最近操作过的收藏一起排序，不会回弹到手动排序的原始位置。
+     * v2.5.36：第一层只保留仍处于「有更新」状态的收藏——取消更新状态（markSeen / clearAllUpdates /
+     * clearUpdateMarks）时一律 [markOp] 打点，该书于是带着时间戳进入第二层，按时间与其他最近操作过
+     * 的收藏一起排序，不会回弹到手动排序的原始位置。
      *
      * @param pinned 因更新置顶的收藏 key（`OnlineComic.key` 原值，按置顶先后排列）
      * @param updated 当前仍有「更新」状态的收藏 key
      * @param base 已按手动顺序排好的收藏列表
      * @param lastOps 最后一次操作时间（key -> 毫秒时间戳），可用 [mergeTimes] 合并阅读时间
+     * @param hold 位置锁定列表：v2.5.36 起仅为兼容既有调用方保留签名，不再参与排序（第一层只认 [updated]）
      * @param keyOf 取条目 key 的方法
      */
     fun <T> orderOnline(
@@ -278,9 +281,9 @@ object ShelfOrder {
         if (base.isEmpty()) return OnlineOrder(emptyList(), emptyList())
         val pinOrder = pinned.filter { it.isNotBlank() }.distinct()
         val updatedSet = updated.toHashSet()
-        // v2.5.20：位置锁定的书与「有更新」同属第一层——清除更新状态只摘掉封面角标，
-        // 不把书从原位挪走，也不从「最近更新」里删掉，书架排列位置保持不变
-        val frontSet = if (hold.isEmpty()) updatedSet else updatedSet + hold.toSet()
+        // v2.5.36：第一层只认仍处于「有更新」状态的书；hold（位置锁定）保留签名以兼容既有调用方，
+        // 不再参与排序，取消更新状态的书靠 markOp 打点落入第二层，不会回弹到手动排序的原始位置
+        val frontSet = updatedSet
         val byKey = HashMap<String, T>(base.size)
         base.forEach { comic -> byKey.putIfAbsent(keyOf(comic), comic) }
 

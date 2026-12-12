@@ -312,6 +312,8 @@ class Picacg extends ComicSource {
                     "Cosplay",
                     "重口地帶"
                 ],
+                // 交给 App 的 param：站点的分类查询参数名固定为 c，不声明的话 App 会把分类名当 param 传下去
+                groupParam: "c",
                 itemType: "category",
             }
         ],
@@ -321,29 +323,41 @@ class Picacg extends ComicSource {
     /// 分类漫画页面, 即点击分类标签后进入的页面
     categoryComics = {
         load: async (category, param, options, page) => {
-            let type = param ?? 'c'
+            // 站点 /comics 接口的分类参数只认 c（分类）与 t（标签）两种取值。
+            // App 侧没有 categoryParams 时会退化成把分类名当 param 传进来，导致 URL 拼成
+            // `<分类名>=<分类名>`，服务端忽略该参数后返回不含 data 的响应，界面表现为
+            // 「Cannot read properties of undefined (reading 'comics')」。这里统一兜底为 c。
+            let type = (param === 'c' || param === 't') ? param : 'c'
+            // 排序 s 为必填枚举（dd / da / ld / vd）；App 未传选项时按站点默认「新到旧」。
+            let sort = (options && ['dd', 'da', 'ld', 'vd'].includes(options[0])) ? options[0] : 'dd'
+            let path = `comics?page=${page}&${type}=${encodeURIComponent(category)}&s=${sort}`
             let res = await Network.get(
-                `${this.loadSetting('base_url')}/comics?page=${page}&${type}=${encodeURIComponent(category)}&s=${options[0]}`,
-                this.buildHeaders('GET', `comics?page=${page}&${type}=${encodeURIComponent(category)}&s=${options[0]}`, this.loadData('token'))
+                `${this.loadSetting('base_url')}/${path}`,
+                this.buildHeaders('GET', path, this.loadData('token'))
             )
             if(res.status === 401) {
                 await this.account.reLogin()
                 res = await Network.get(
-                    `${this.loadSetting('base_url')}/comics?page=${page}&${type}=${encodeURIComponent(category)}&s=${options[0]}`,
-                    this.buildHeaders('GET', `comics?page=${page}&${type}=${encodeURIComponent(category)}&s=${options[0]}`, this.loadData('token'))
+                    `${this.loadSetting('base_url')}/${path}`,
+                    this.buildHeaders('GET', path, this.loadData('token'))
                 )
             }
             if (res.status !== 200) {
                 throw 'Invalid status code: ' + res.status
             }
             let data = JSON.parse(res.body)
+            let docs = data?.data?.comics?.docs
+            if (!Array.isArray(docs)) {
+                // 接口结构变化 / 未登录 / 被风控时给出可定位的原文，避免只看到 undefined 报错
+                throw '分类接口返回异常：' + String(res.body).slice(0, 300)
+            }
             let comics = []
-            data.data.comics.docs.forEach(c => {
+            docs.forEach(c => {
                 comics.push(this.parseComic(c))
             })
             return {
                 comics: comics,
-                maxPage: data.data.comics.pages
+                maxPage: data.data.comics.pages ?? 1
             }
         },
         // 提供选项

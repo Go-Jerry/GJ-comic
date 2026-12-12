@@ -1,6 +1,7 @@
 package com.gcomic.app.data.online
 
 import android.content.Context
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.security.MessageDigest
 
@@ -64,6 +65,16 @@ object NativeLogin {
     /** 图源 id → 原生登录能力；没有列出的图源请走 WebView 兜底 */
     val providers: List<Provider> = listOf(
         Provider(
+            sourceId = "copymanga",
+            accountLabel = "拷贝漫画账号",
+            passwordLabel = "密码",
+            methodLabel = "App 内账号密码直连",
+            notice = "用拷贝漫画自己的账号接口（/api/v3/login）在 App 内直接登录，不打开网页。" +
+                "密码按站点规则做一次 base64(密码-1729) 编码后提交，明文只在本次请求的内存里，不落盘、不写日志。" +
+                "登录拿到的 token 会自动加到该图源所有接口请求的 authorization 头，登录后详情 / 章节接口不再被站方风控（code=210）拦截。" +
+                "账号需先在拷贝漫画官方 App 或官网注册。"
+        ),
+        Provider(
             sourceId = "zaimanhua",
             accountLabel = "手机号 / 用户名",
             passwordLabel = "密码",
@@ -112,6 +123,7 @@ object NativeLogin {
             "zaimanhua" -> loginZaimanhua(context, acc, password)
             "venera_komiic" -> loginKomiic(context, acc, password)
             "venera_picacg" -> loginPicacg(context, acc, password)
+            "copymanga" -> loginCopymanga(context, acc, password)
             else -> Result(false, "该图源没有可用的直连接口，请改用网页登录")
         }
     }
@@ -289,6 +301,83 @@ object NativeLogin {
         }
         return sb.toString()
     }
+
+    // ------------------------------------------------------------------ 拷贝漫画
+    /** 站方登录盐值：密码按 `base64(密码-1729)` 提交（与官方客户端一致） */
+    private const val COPYMANGA_LOGIN_SALT = "1729"
+    private const val COPYMANGA_LOGIN_TIMEOUT_MS = 15_000L
+    private const val COPYMANGA_RISK_MESSAGE =
+        "拷贝漫画站点风控（code=210）：该线路拒绝了这次登录，请稍后重试或换一条线路"
+
+    /**
+     * POST /api/v3/login（表单 `username=<账号>&password=<base64(密码-1729)>&salt=1729`）
+     * 成功 `{"code":200,"results":{"token":"..."}}`；账号 / 风控异常时 `code` 非 200（风控为 210）。
+     *
+     * 拷贝漫画的接口域经常更换，这里按图源内置线路候选池逐个尝试：
+     * 连不上或请求超时换下一条线路；能连上但被风控则记下原因继续找。
+     * 成功拿到 token 后交给 [CopymangaAuth] 落库，图源的 authorization 头随即生效。
+     */
+    private suspend fun loginCopymanga(context: Context, account: String, password: String): Result {
+        val source = CopymangaSource()
+        val headers = source.loginHeaders()
+        val encoded = base64("$password-$COPYMANGA_LOGIN_SALT")
+        val form = mapOf(
+            "username" to account,
+            "password" to encoded,
+            "salt" to COPYMANGA_LOGIN_SALT
+        )
+        var lastError = ""
+        for (host in source.apiHosts()) {
+            val text: String? = try {
+                withTimeoutOrNull(COPYMANGA_LOGIN_TIMEOUT_MS) {
+                    Http.postForm("$host/api/v3/login", form, headers)
+                }
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                lastError = when {
+                    msg.contains("HTTP 210") -> COPYMANGA_RISK_MESSAGE
+                    msg.contains("HTTP 403") -> "拷贝漫画登录接口拒绝了本次请求（HTTP 403）：多为站点风控 / 限流，请换网络（切流量或换 IP）后重试"
+                    msg.contains("HTTP 4") -> "站点拒绝了这次登录（${msg.replace("请求失败：", "")}）"
+                    else -> "连不上拷贝漫画登录接口：${msg.ifEmpty { "网络错误" }}"
+                }
+                null
+            }
+            if (text.isNullOrBlank()) {
+                if (lastError.isBlank()) lastError = "拷贝漫画登录接口超时"
+                continue
+            }
+            val json = runCatching { JSONObject(text) }.getOrNull()
+            if (json == null) {
+                lastError = "站点返回的不是可解析的登录结果，可能被网络拦截"
+                continue
+            }
+            val code = json.optInt("code", -1)
+            android.util.Log.d("CopymangaDbg", "login host=$host code=$code")
+            if (code == 210) {
+                lastError = COPYMANGA_RISK_MESSAGE
+                continue
+            }
+            if (code != 200) {
+                val msg = json.optString("message").trim()
+                    .ifEmpty { json.optString("msg").trim() }
+                    .ifEmpty { "站点拒绝了这次登录（code=$code）" }
+                return Result(false, "$msg（拷贝漫画账号需先在官方 App 或官网注册）")
+            }
+            val results = json.optJSONObject("results")
+            val token = results?.optString("token").orEmpty().trim()
+            if (token.isEmpty()) return Result(false, "站点没有返回登录票据，请稍后重试")
+            CopymangaAuth.save(context, token, account)
+            val nickname = results?.optJSONObject("user")?.optString("nickname").orEmpty().trim()
+            val shown = nickname.ifEmpty { account }
+            SourceLogin.save(context, id = "copymanga", cookie = "", account = shown, verified = true)
+            return Result(true, "登录成功，接口鉴权头已自动生效", account = shown)
+        }
+        return Result(false, lastError.ifBlank { "拷贝漫画所有线路都连不上，请检查网络后重试" })
+    }
+
+    /** 标准 base64（无换行），拷贝漫画密码编码用 */
+    private fun base64(text: String): String =
+        android.util.Base64.encodeToString(text.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
 
     private fun md5(text: String): String {
         val digest = MessageDigest.getInstance("MD5").digest(text.toByteArray(Charsets.UTF_8))
